@@ -12,7 +12,7 @@ pkgs.mkShell {
     cargo
     rustfmt
     clippy
-    nodejs_20
+    nodejs_latest
     python3
   ];
 

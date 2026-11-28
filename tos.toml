@@ -29,7 +29,7 @@ ws_port = 7001
 bind_address = "0.0.0.0"
 uds_path = "/tmp/tos.brain.sock"
 mdns_enabled = true
-remote_access = false
+remote_access = true
 
 [session]
 sessions_dir = ""

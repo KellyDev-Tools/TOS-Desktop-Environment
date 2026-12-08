@@ -5,7 +5,12 @@
 	// bytes as typing it there), so the terminal stays a normal
 	// terminal. SEARCH / AI modes are shown but inert — their
 	// information providers are frozen by the scope split.
-	import { sendTerminalCommand, getConnectionState } from '$lib/stores/ipc.svelte';
+	//
+	// Placement (Spec §26.4): a submission naming a GUI app is a
+	// launch, not a terminal command. The bar asks the Brain's
+	// placement router first; only a SESSION answer falls through
+	// to typing into the terminal, unchanged.
+	import { sendTerminalCommand, promptLaunch, getConnectionState } from '$lib/stores/ipc.svelte';
 
 	let value = $state('');
 	let inputEl: HTMLInputElement | null = $state(null);
@@ -34,7 +39,7 @@
 		window.dispatchEvent(new CustomEvent('tos:face-command', { detail: 'hide-prompt' }));
 	}
 
-	function submit() {
+	async function submit() {
 		const cmd = value.trim();
 		if (!cmd) return;
 		if (getConnectionState() === 'disconnected') {
@@ -43,15 +48,18 @@
 			return;
 		}
 		value = '';
-		// While connecting, the command queues for the socket
-		// (type-ahead). If it still never lands, surface the same
-		// refusal and put the command back rather than dropping it.
-		void sendTerminalCommand(cmd).then((res) => {
-			if (res === null) {
-				refused = true;
-				if (!value) value = cmd;
-			}
-		});
+		const verdict = await promptLaunch(cmd);
+		if (!verdict || verdict === 'SESSION') {
+			// While connecting, the command queues for the socket
+			// (type-ahead). If it still never lands, surface the same
+			// refusal and put the command back rather than dropping it.
+			void sendTerminalCommand(cmd).then((res) => {
+				if (res === null) {
+					refused = true;
+					if (!value) value = cmd;
+				}
+			});
+		}
 	}
 
 	function dismiss() {

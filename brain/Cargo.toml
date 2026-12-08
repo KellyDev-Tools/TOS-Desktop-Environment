@@ -34,3 +34,6 @@ path = "src/bin/tos-pkg.rs"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+futures-util = "0.3"
+tokio-rustls = "0.26"
+tokio-tungstenite = "0.21"

@@ -19,6 +19,7 @@ TOS_FACE_PORT ?= 8080
 .PHONY: help build-all build-brain build-faces build-face-web build-face-electron build-protocol build-services \
         check check-brain fmt lint docs \
         test test-all test-core test-shell test-ai test-sec test-system test-brain-component test-ui-component test-self test-e2e test-health \
+        test-connections test-brain-reconnect test-face-connections \
         run run-web run-web-dev dev-web clean \
         android-check android-build android-release android-install android-run clean-android android-test \
         android-flutter-generate android-flutter-build android-flutter-install android-flutter-run \
@@ -71,6 +72,7 @@ help:
 	@echo ""
 	@echo "\033[1;33mTesting Tier (Integration & UI):\033[0m"
 	@echo "  make test-system          Single-process comprehensive system test"
+	@echo "  make test-connections     Connection-state suite (Brain reconnect + face transitions)"
 	@echo "  make test-brain-component  Two-process Stimulator/Node test"
 	@echo "  make test-ui-component     Playwright-based UI Component verification"
 	@echo "  make test-self test-e2e            Internal Brain Self-Test Sequence"
@@ -253,6 +255,19 @@ test-ui-component:
 	@npm install @playwright/test
 	@npx playwright install chromium
 	@TOS_FACE_PORT=$(TOS_FACE_PORT) npx playwright test tests/ui_component.spec.js
+
+# Connection-state & reconnect suite: the Rust test spawns the real
+# Brain binary; the Playwright spec drives the face against a
+# mocked Brain. On NixOS, run inside the dev shell so Playwright
+# uses the Nix-patched Chromium:
+#   nix-shell --arg withPlaywright true --run "make test-connections"
+test-brain-reconnect:
+	cd brain && cargo test --test brain_reconnect
+
+test-face-connections:
+	cd face-svelte-ui && npx playwright test tests/connection-state.spec.ts --workers=1
+
+test-connections: test-brain-reconnect test-face-connections
 
 test-health:
 	@echo "[TOS] Running Orchestration Health Check..."

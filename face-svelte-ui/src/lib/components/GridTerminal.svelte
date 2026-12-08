@@ -1,4 +1,4 @@
-<script lang="ts">
+cat<script lang="ts">
     // The background terminal surface: a painter of Brain-given
     // display state, and a capture of raw input — nothing more
     // (Architecture §26.3). The Brain owns the terminal emulation:

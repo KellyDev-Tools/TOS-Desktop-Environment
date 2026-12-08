@@ -32,6 +32,7 @@ running raw `cargo`, `npm`, or `npx` commands directly.
 | Run shell integration tests | `make test-shell` |
 | Run system-level test | `make test-system` |
 | Run E2E (Playwright) | `make test-e2e` |
+| Run connection-state tests | `make test-connections` |
 | Run UI component tests | `make test-ui-component` |
 | Run orchestration health check | `make test-health` |
 | Launch Brain + Web Face (dev) | `make run-web-dev` |

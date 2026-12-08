@@ -10,13 +10,24 @@
 	// launch, not a terminal command. The bar asks the Brain's
 	// placement router first; only a SESSION answer falls through
 	// to typing into the terminal, unchanged.
-	import { sendTerminalCommand, promptLaunch } from '$lib/stores/ipc.svelte';
+	import { sendTerminalCommand, promptLaunch, getConnectionState } from '$lib/stores/ipc.svelte';
 
 	let value = $state('');
 	let inputEl: HTMLInputElement | null = $state(null);
+	// Loud refusal: a command submitted while the Brain link is
+	// down must never vanish silently. The refusal is shown, and
+	// the command stays in the prompt so it can be resent when
+	// the link returns — input is refused, never dropped.
+	let refused = $state(false);
+
+	const conn = $derived(getConnectionState());
 
 	$effect(() => {
 		inputEl?.focus();
+	});
+
+	$effect(() => {
+		if (conn === 'connected') refused = false;
 	});
 
 	function notifyHidePrompt() {
@@ -31,10 +42,23 @@
 	async function submit() {
 		const cmd = value.trim();
 		if (!cmd) return;
+		if (getConnectionState() === 'disconnected') {
+			// Refuse loudly and keep the command in the prompt.
+			refused = true;
+			return;
+		}
 		value = '';
 		const verdict = await promptLaunch(cmd);
 		if (!verdict || verdict === 'SESSION') {
-			sendTerminalCommand(cmd);
+			// While connecting, the command queues for the socket
+			// (type-ahead). If it still never lands, surface the same
+			// refusal and put the command back rather than dropping it.
+			void sendTerminalCommand(cmd).then((res) => {
+				if (res === null) {
+					refused = true;
+					if (!value) value = cmd;
+				}
+			});
 		}
 	}
 
@@ -101,6 +125,13 @@
 		onclick={dismiss}>✕</button
 	>
 </div>
+
+{#if refused}
+	<div class="prompt-refusal" data-testid="loud-refusal-banner" role="alert">
+		Brain offline — command not sent. It is still in the prompt; send it again when the
+		link returns.
+	</div>
+{/if}
 
 <style>
 	.prompt-input-bar {
@@ -179,5 +210,15 @@
 	}
 	.prompt-action:active {
 		transform: scale(0.95);
+	}
+	.prompt-refusal {
+		margin: 0 12px 12px;
+		padding: 10px 14px;
+		border-radius: 10px;
+		border: 1px solid var(--color-warning, #ffb74d);
+		background: rgba(60, 35, 5, 0.85);
+		color: var(--color-warning, #ffb74d);
+		font-size: 14px;
+		font-weight: 600;
 	}
 </style>

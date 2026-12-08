@@ -1,0 +1,92 @@
+name: Connection State & Reconnect Tests
+
+# The connection-state suite: the Rust job spawns the real Brain
+# binary and verifies it survives an abrupt client disconnect;
+# the face job drives the built face against a mocked Brain
+# through all eight LOCAL / REMOTE / DISCONNECTED transitions.
+# Kept separate from ci.yml so the suite's result is visible at a
+# glance; the same specs also run locally via
+# `make test-connections`.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-brain-reconnect:
+    name: Rust Brain Reconnect Suite
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      # tos-common links ALSA (audio support) — the same system
+      # deps the ci.yml Rust job installs for the Brain build.
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev
+
+      - name: Run tos-brain reconnect integration test
+        run: cargo test -p tos-brain --test brain_reconnect -- --nocapture
+
+  svelte-connection-states:
+    name: Svelte Face Connection-State E2E (8 Transitions)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: face-svelte-ui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: face-svelte-ui/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('face-svelte-ui/package-lock.json') }}
+
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Install Playwright OS dependencies on cache hit
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      # The face's playwright.config.ts defines no projects (the
+      # repo's specs all run in the default context), so no
+      # --project flag. Serial: the cases share one preview server.
+      - name: Run 8 connection-state transition tests
+        run: npx playwright test tests/connection-state.spec.ts --workers=1
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-connection-report
+          path: |
+            face-svelte-ui/playwright-report/
+            face-svelte-ui/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

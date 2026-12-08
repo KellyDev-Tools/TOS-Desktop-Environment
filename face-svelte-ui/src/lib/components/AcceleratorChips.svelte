@@ -127,9 +127,10 @@
 		<div class="accel-status" title="Brain connection">
 			<span class="status-dot" class:online={conn === 'connected'}></span>
 			<span class="status-label">{activeSector?.name ?? 'TOS'}</span>
-			{#if conn === 'connected'}
-				<span class="status-scope" data-testid="accel-scope">{scope === 'remote' ? 'REMOTE' : 'LOCAL'}</span>
-			{/if}
+			<!-- The connection-state badge: always renders the state
+				word (LOCAL / REMOTE / CONNECTING / DISCONNECTED) so
+				every surface state has one stable, testable home. -->
+			<span class="status-scope" data-testid="connection-state-badge">{#if conn === 'connected'}<span data-testid="accel-scope">{scope === 'remote' ? 'REMOTE' : 'LOCAL'}</span>{:else if conn === 'connecting'}CONNECTING{:else}DISCONNECTED{/if}</span>
 		</div>
 
 		<button

@@ -643,8 +643,8 @@ export async function sendTerminalText(text: string): Promise<void> {
  * together, so a face that navigates or closes right after a
  * chip tap cannot strand an unsubmitted command on the line.
  */
-export async function sendTerminalCommand(command: string): Promise<void> {
-    await sendCommand(`terminal_text:${JSON.stringify({ text: command, submit: true })}`);
+export async function sendTerminalCommand(command: string): Promise<string | null> {
+    return sendCommand(`terminal_text:${JSON.stringify({ text: command, submit: true })}`);
 }
 
 /** Single-quote a string for safe typing into a POSIX shell. */

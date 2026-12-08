@@ -393,7 +393,7 @@ cat<script lang="ts">
     ontouchend={handleTouchEnd}
     onclick={() => inputEl?.focus({ preventScroll: true })}
 >
-    <canvas bind:this={canvasEl} class="grid-terminal-canvas"></canvas>
+    <canvas bind:this={canvasEl} class="grid-terminal-canvas" data-testid="terminal-pane"></canvas>
     <!-- Soft-keyboard / IME path: committed text is forwarded as
          text events; the field itself never holds state. Keydown
          bubbles once to .grid-terminal-wrapper so non-text keys

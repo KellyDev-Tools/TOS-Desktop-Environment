@@ -21,7 +21,7 @@ class FakeSocket implements BrainSocket {
 
   void push(String message) => _controller.add(message);
 
-  /// Answer the most recent cmd:<id>:… with [payload].
+  /// Answer the most recent `cmd:<id>:…` with [payload].
   void answerLast(String payload) {
     final cmd = sent.lastWhere((m) => m.startsWith('cmd:'));
     final id = cmd.split(':')[1];
@@ -142,12 +142,11 @@ void main() {
     });
 
     test('url normalization', () {
-      expect(normalizeBrainUrl('tkserver')?.toString(),
-          'wss://tkserver:7001');
+      expect(normalizeBrainUrl('tkserver')?.toString(), 'wss://tkserver:7001');
       expect(normalizeBrainUrl('100.64.0.2:7001')?.toString(),
           'wss://100.64.0.2:7001');
-      expect(normalizeBrainUrl('ws://host:7001')?.toString(),
-          'wss://host:7001');
+      expect(
+          normalizeBrainUrl('ws://host:7001')?.toString(), 'wss://host:7001');
       expect(normalizeBrainUrl('  '), isNull);
     });
   });
@@ -177,8 +176,7 @@ void main() {
       await rig.client.dispose();
     });
 
-    test('updates apply in sequence; stale and foreign are ignored',
-        () async {
+    test('updates apply in sequence; stale and foreign are ignored', () async {
       final rig = Rig();
       await rig.connect();
       rig.socket.push(snapshotFrame('hub:1', ['two'], 2, update: true));
@@ -242,8 +240,7 @@ void main() {
       await rig.client.dispose();
     });
 
-    test('input while disconnected is refused loudly, not dropped',
-        () async {
+    test('input while disconnected is refused loudly, not dropped', () async {
       final rig = Rig();
       // Never connected: the command waits out its bound, then null.
       final ok = await rig.client.sendText('ls', submit: true);

@@ -28,9 +28,8 @@ List<ChipEntry> visibleChipEntries(
   }
   final frag = filter?.toLowerCase() ?? '';
   if (frag.isNotEmpty) {
-    final prefix = visible
-        .where((e) => e.name.toLowerCase().startsWith(frag))
-        .toList();
+    final prefix =
+        visible.where((e) => e.name.toLowerCase().startsWith(frag)).toList();
     final within = visible
         .where((e) =>
             !e.name.toLowerCase().startsWith(frag) &&
@@ -76,7 +75,11 @@ String shellQuote(String text) => "'${text.replaceAll("'", "'\\''")}'";
 /// cursor-key mode).
 const List<({String id, String label, TerminalKeyEvent ev})> touchKeys = [
   (id: 'tab', label: 'Tab', ev: TerminalKeyEvent(key: 'Tab', code: 'Tab')),
-  (id: 'esc', label: 'Esc', ev: TerminalKeyEvent(key: 'Escape', code: 'Escape')),
+  (
+    id: 'esc',
+    label: 'Esc',
+    ev: TerminalKeyEvent(key: 'Escape', code: 'Escape')
+  ),
   (id: 'up', label: '↑', ev: TerminalKeyEvent(key: 'ArrowUp', code: 'ArrowUp')),
   (
     id: 'down',

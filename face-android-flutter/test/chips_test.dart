@@ -25,8 +25,7 @@ void main() {
       expect(visible.map((e) => e.name), contains('.git'));
     });
 
-    test('filter: prefix matches first, then substring, case-insensitive',
-        () {
+    test('filter: prefix matches first, then substring, case-insensitive', () {
       final visible =
           visibleChipEntries(entries, showHidden: false, filter: 'S');
       // Prefix: src, scripts. Substring: notes.txt (…s). README.md: no s.

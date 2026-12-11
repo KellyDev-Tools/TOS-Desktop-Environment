@@ -204,8 +204,7 @@ ChipState? parseChipState(String payload) {
     final state = decoded.cast<String, dynamic>();
     final sectors = state['sectors'] as List? ?? const [];
     if (sectors.isEmpty) return const ChipState();
-    final sectorIndex =
-        (state['active_sector_index'] as num?)?.toInt() ?? 0;
+    final sectorIndex = (state['active_sector_index'] as num?)?.toInt() ?? 0;
     if (sectorIndex < 0 || sectorIndex >= sectors.length) {
       return const ChipState();
     }
@@ -549,8 +548,8 @@ class BrainClient {
       reconnectMax.inMilliseconds,
     );
     _reconnectAttempts += 1;
-    final delay =
-        Duration(milliseconds: (backoffMs * (0.8 + _random.nextDouble() * 0.4)).round());
+    final delay = Duration(
+        milliseconds: (backoffMs * (0.8 + _random.nextDouble() * 0.4)).round());
     _reconnectTimer = Timer(delay, () {
       _reconnectTimer = null;
       unawaited(_open());
@@ -569,16 +568,14 @@ class BrainClient {
   }
 
   Future<void> _teardownSocket() async {
-    await _sub?.cancel();
+    // Not awaited: a stalled close handshake must not block
+    // reconnect or disconnect. The socket is dropped either way.
+    unawaited(_sub?.cancel() ?? Future.value());
     _sub = null;
     final socket = _socket;
     _socket = null;
     if (socket != null) {
-      try {
-        await socket.close();
-      } catch (_) {
-        // Already gone; teardown continues.
-      }
+      unawaited(socket.close().catchError((_) {}));
     }
   }
 
@@ -686,8 +683,8 @@ class BrainClient {
 
   /// Move the display window into scrollback (positive = older).
   Future<bool> scroll(int deltaLines, {String? session}) async {
-    final res =
-        await sendCommand('display_scroll:${session ?? activeSession ?? ''};$deltaLines');
+    final res = await sendCommand(
+        'display_scroll:${session ?? activeSession ?? ''};$deltaLines');
     if (res == null) return false;
     final frame = parseDisplayFrame(res);
     if (frame != null) _applyFrame(frame);
@@ -702,6 +699,8 @@ class BrainClient {
   Future<void> dispose() async {
     _disposed = true;
     await disconnect();
-    await _changes.close();
+    // Not awaited: close() completes only once every listener
+    // has taken the done event, and a listener may outlive us.
+    unawaited(_changes.close());
   }
 }

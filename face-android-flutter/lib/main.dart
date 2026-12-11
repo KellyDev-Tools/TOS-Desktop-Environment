@@ -21,13 +21,14 @@ import 'src/terminal_input.dart';
 import 'src/theme.dart';
 
 const _hostPrefsKey = 'tos_remote_host';
+const _tokenPrefsKey = 'tos_auth_token';
 
 void main() {
   runApp(const TOSFaceApp());
 }
 
 class TOSFaceApp extends StatelessWidget {
-  const TOSFaceApp({super.key, this.client, this.initialHost});
+  const TOSFaceApp({super.key, this.client, this.initialHost, this.initialToken});
 
   /// Injectable for tests; normally the screen owns its client.
   final BrainClient? client;
@@ -35,22 +36,27 @@ class TOSFaceApp extends StatelessWidget {
   /// Injectable for tests; normally read from preferences.
   final String? initialHost;
 
+  /// Injectable for tests; normally read from preferences.
+  final String? initialToken;
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'TOS Face',
       theme: TOSTheme.darkTheme,
-      home: FaceScreen(client: client, initialHost: initialHost),
+      home: FaceScreen(
+          client: client, initialHost: initialHost, initialToken: initialToken),
     );
   }
 }
 
 class FaceScreen extends StatefulWidget {
-  const FaceScreen({super.key, this.client, this.initialHost});
+  const FaceScreen({super.key, this.client, this.initialHost, this.initialToken});
 
   final BrainClient? client;
   final String? initialHost;
+  final String? initialToken;
 
   @override
   State<FaceScreen> createState() => _FaceScreenState();
@@ -62,6 +68,7 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
   StreamSubscription<void>? _changes;
 
   final _hostController = TextEditingController();
+  final _tokenController = TextEditingController();
   final _inputController = TextEditingController(text: inputSentinel);
   final _inputFocus = FocusNode();
   final _keyGate = KeyArrivalGate();
@@ -86,6 +93,10 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
     _changes = _client.changes.listen((_) {
       if (!mounted) return;
       if (_client.state == ConnectionState.connected) _refusal = null;
+      // An auth refusal lands the user back on the connection
+      // setup, where the token can be fixed — not on a dead
+      // DISCONNECTED terminal.
+      if (_client.authError != null) _editingHost = true;
       setState(() {});
     });
     _inputController.addListener(_onInputChanged);
@@ -93,16 +104,23 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _loadHost() async {
-    final saved = widget.initialHost ??
-        (await SharedPreferences.getInstance()).getString(_hostPrefsKey);
+    final prefs = await SharedPreferences.getInstance();
+    final saved = widget.initialHost ?? prefs.getString(_hostPrefsKey);
+    final savedToken = widget.initialToken ?? prefs.getString(_tokenPrefsKey);
     if (!mounted) return;
     setState(() {
       _hostLoaded = true;
+      if (savedToken != null && savedToken.isNotEmpty) {
+        _tokenController.text = savedToken;
+      }
       if (saved != null && saved.isNotEmpty) {
         _hostController.text = saved;
         final url = normalizeBrainUrl(saved);
-        if (url != null) unawaited(_client.connect(url));
+        if (url != null) {
+          unawaited(_client.connect(url, token: _tokenController.text));
+        }
       } else {
+        // Unconfigured first run: land on connection setup.
         _editingHost = true;
       }
     });
@@ -122,6 +140,7 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
     _resizeTimer?.cancel();
     _scrollTimer?.cancel();
     _hostController.dispose();
+    _tokenController.dispose();
     _inputController.dispose();
     _inputFocus.dispose();
     if (_ownsClient) unawaited(_client.dispose());
@@ -147,12 +166,13 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_hostPrefsKey, text);
+    await prefs.setString(_tokenPrefsKey, _tokenController.text.trim());
     if (!mounted) return;
     setState(() {
       _editingHost = false;
       _refusal = null;
     });
-    await _client.connect(url);
+    await _client.connect(url, token: _tokenController.text);
   }
 
   void _onInputChanged() {
@@ -259,7 +279,8 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
           children: [
             _statusBar(scope),
             if (_editingHost) _connectPanel(),
-            if (_refusal != null) _refusalBanner(),
+            if (_client.authError != null || _refusal != null)
+              _refusalBanner(_client.authError ?? _refusal!),
             Expanded(child: _terminal()),
             _chipsPanel(),
           ],
@@ -331,6 +352,20 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
             onSubmitted: (_) => _connectFromField(),
           ),
           const SizedBox(height: 8),
+          TextField(
+            controller: _tokenController,
+            key: const Key('brain-token-field'),
+            decoration: const InputDecoration(
+              labelText: 'Auth token',
+              hintText: 'only if the Brain requires one',
+              border: OutlineInputBorder(),
+            ),
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            onSubmitted: (_) => _connectFromField(),
+          ),
+          const SizedBox(height: 8),
           Row(
             children: [
               Expanded(
@@ -359,13 +394,13 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _refusalBanner() {
+  Widget _refusalBanner(String message) {
     return Container(
       key: const Key('loud-refusal-banner'),
       width: double.infinity,
       color: const Color(0xFF5C1A1A),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: Text(_refusal!, style: const TextStyle(color: Color(0xFFFFCDD2))),
+      child: Text(message, style: const TextStyle(color: Color(0xFFFFCDD2))),
     );
   }
 

@@ -268,6 +268,75 @@ void main() {
       await rig.client.dispose();
     });
 
+    test('auth token is presented first, ahead of queued type-ahead',
+        () async {
+      final rig = Rig();
+      final connecting = rig.client
+          .connect(Uri.parse('wss://brain.tailnet:7001'), token: 's3cret');
+      final sent = rig.client.sendText('ls', submit: true);
+      await rig.pump();
+      await rig.pump();
+      // Auth jumps the queue; nothing else has been sent and the
+      // badge truthfully reads connecting until it succeeds.
+      expect(rig.socket.commands, ['auth:s3cret']);
+      expect(rig.client.state, ConnectionState.connecting);
+      rig.socket.answerLast('OK');
+      await connecting;
+      await rig.pump();
+      expect(rig.client.state, ConnectionState.connected);
+      expect(rig.client.authError, isNull);
+      // Queued type-ahead now flows.
+      expect(rig.socket.commands[1], startsWith('terminal_text:'));
+      rig.socket.answerLast('OK');
+      expect(await sent, isTrue);
+      await rig.pump();
+      rig.socket.answerLast(stateJson());
+      await rig.pump();
+      rig.socket.answerLast(snapshotFrame('hub:1', ['x'], 1));
+      await rig.pump();
+      await rig.client.dispose();
+    });
+
+    test('rejected token is a loud refusal and stops the reconnect loop',
+        () async {
+      final rig = Rig();
+      final connecting = rig.client
+          .connect(Uri.parse('wss://brain.tailnet:7001'), token: 'wrong');
+      await rig.pump();
+      await rig.pump();
+      rig.socket
+          .answerLast('ERROR: authentication failed — token rejected');
+      await connecting;
+      await rig.pump();
+      expect(rig.client.state, ConnectionState.disconnected);
+      expect(rig.client.authError, contains('rejected the auth token'));
+      // No hammering: well past the reconnect base, still one socket.
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(rig.sockets.length, 1);
+      await rig.client.dispose();
+    });
+
+    test('auth-required refusal without a token surfaces loudly', () async {
+      final rig = Rig();
+      final connecting =
+          rig.client.connect(Uri.parse('wss://brain.tailnet:7001'));
+      await connecting;
+      await rig.pump();
+      // No token configured on the face: nothing presented, the
+      // Brain refuses get_state, and that refusal is surfaced.
+      expect(rig.socket.commands, ['get_state:']);
+      rig.socket.answerLast(
+          'ERROR: authentication required — present auth:<token>');
+      await rig.pump();
+      await rig.pump();
+      expect(rig.client.authError, contains('requires an auth token'));
+      expect(rig.client.state, ConnectionState.disconnected);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(rig.sockets.length, 1,
+          reason: 'no reconnect loop against a refusing Brain');
+      await rig.client.dispose();
+    });
+
     test('key/text payloads are session-keyed and uninterpreted', () async {
       final rig = Rig();
       await rig.connect();

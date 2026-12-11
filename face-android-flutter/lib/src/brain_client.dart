@@ -13,6 +13,16 @@
 ///
 /// Display state and input routing are keyed by session id from
 /// the start, even though the face shows one session.
+///
+/// Connection auth: when the user has entered a token, it is
+/// presented as the first command on every connect/reconnect,
+/// ahead of the command queue — queued type-ahead waits until
+/// auth succeeds. A rejected token is a loud refusal
+/// ([BrainClient.authError]) and stops the reconnect loop: a
+/// wrong token will not fix itself, and hammering the Brain with
+/// it helps no one. Explicit reconnect (Connect button, app
+/// resume) retries. An empty token presents nothing, for Brains
+/// that run without connection auth.
 library;
 
 import 'dart:async';
@@ -346,6 +356,9 @@ class BrainClient {
 
   ConnectionState _state = ConnectionState.disconnected;
   Uri? _url;
+  String _authToken = '';
+  String? _authError;
+  bool _authFailed = false;
   BrainSocket? _socket;
   StreamSubscription<String>? _sub;
   Timer? _reconnectTimer;
@@ -368,6 +381,10 @@ class BrainClient {
   ConnectionState get state => _state;
   Uri? get url => _url;
 
+  /// Why authentication last failed, for the loud-refusal banner.
+  /// Null when auth has not failed (or has since succeeded).
+  String? get authError => _authError;
+
   ConnectionScope get scope {
     switch (_state) {
       case ConnectionState.connecting:
@@ -388,10 +405,12 @@ class BrainClient {
     if (!_changes.isClosed) _changes.add(null);
   }
 
-  /// Point the face at [url] and connect. Changing the target
-  /// drops the old connection and its session state: snapshots
-  /// from another Brain are not this Brain's truth.
-  Future<void> connect(Uri url) async {
+  /// Point the face at [url] and connect, presenting [token] as
+  /// the connection auth token (empty = present nothing).
+  /// Changing the target drops the old connection and its session
+  /// state: snapshots from another Brain are not this Brain's
+  /// truth.
+  Future<void> connect(Uri url, {String token = ''}) async {
     if (_url != url) {
       sessions.clear();
       activeSession = null;
@@ -400,6 +419,9 @@ class BrainClient {
       _reconnectAttempts = 0;
     }
     _url = url;
+    _authToken = token.trim();
+    _authError = null;
+    _authFailed = false;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     await _open();
@@ -426,21 +448,97 @@ class BrainClient {
       return;
     }
     _socket = socket;
-    _state = ConnectionState.connected;
-    _reconnectAttempts = 0;
-    final reconnected = _hasConnectedBefore;
-    _hasConnectedBefore = true;
-    _resetHeartbeat();
     _sub = socket.messages.listen(
       _onMessage,
       onDone: _onSocketClosed,
       onError: (_) => _onSocketClosed(),
     );
+    // Auth first, ahead of the queue: type-ahead waiters are not
+    // released and the state does not flip to connected until
+    // the Brain accepts the token. The badge reads CONNECTING
+    // meanwhile, which is the truth.
+    if (_authToken.isNotEmpty) {
+      final ok = await _authenticate(socket);
+      if (!ok) {
+        // _authenticate has set authError; stay disconnected and
+        // do not schedule reconnect — a wrong token will not fix
+        // itself. Connect/resume retries explicitly. (The socket
+        // closing under a rejected auth may already have armed
+        // the reconnect timer via _onSocketClosed; disarm it.)
+        _authFailed = true;
+        _reconnectTimer?.cancel();
+        _reconnectTimer = null;
+        _state = ConnectionState.disconnected;
+        await _teardownSocket();
+        _emit();
+        return;
+      }
+      if (_disposed || _url != url || _socket != socket) return;
+    }
+    _authError = null;
+    _state = ConnectionState.connected;
+    _reconnectAttempts = 0;
+    final reconnected = _hasConnectedBefore;
+    _hasConnectedBefore = true;
+    _resetHeartbeat();
     _releaseOpenWaiters();
     _emit();
     // The snapshot is the whole truth, first connect and reconnect
     // alike; chip state likewise starts from a full get_state.
     unawaited(_syncAfterConnect(resync: reconnected));
+  }
+
+  /// Present the auth token as the first command on [socket].
+  /// Runs outside the sequential queue — nothing else may go
+  /// first — and answers whether the Brain accepted it.
+  Future<bool> _authenticate(BrainSocket socket) async {
+    final id = '${_nextId++}';
+    final completer = Completer<String?>();
+    late StreamSubscription<String> sub;
+    sub = socket.messages.listen(
+      (message) {
+        if (message.startsWith('res:$id:')) {
+          sub.cancel();
+          if (!completer.isCompleted) {
+            completer.complete(message.substring(id.length + 5));
+          }
+        }
+      },
+      onDone: () {
+        if (!completer.isCompleted) completer.complete(null);
+      },
+      onError: (_) {
+        if (!completer.isCompleted) completer.complete(null);
+      },
+    );
+    socket.add('cmd:$id:auth:$_authToken');
+    final res = await completer.future.timeout(commandTimeout, onTimeout: () {
+      sub.cancel();
+      return null;
+    });
+    if (res != null && !res.startsWith('ERROR')) return true;
+    _authError = res == null
+        ? 'Brain did not answer authentication — check the host and token'
+        : 'Brain rejected the auth token — check it matches the Brain\'s configured token';
+    return false;
+  }
+
+  /// A stream command came back refused for auth reasons (the
+  /// Brain requires a token and this face presented none, or the
+  /// token stopped being accepted). Surface it loudly and stop:
+  /// no reconnect loop against a Brain that will keep refusing.
+  void _failAuth(String response) {
+    if (_authFailed) return;
+    _authFailed = true;
+    _authError = response.contains('authentication required')
+        ? 'Brain requires an auth token — enter it in the connection settings'
+        : 'Brain rejected the auth token — check it matches the Brain\'s configured token';
+    _state = ConnectionState.disconnected;
+    _heartbeatTimer?.cancel();
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    unawaited(_teardownSocket());
+    _emit();
   }
 
   Future<void> _syncAfterConnect({required bool resync}) async {
@@ -537,7 +635,9 @@ class BrainClient {
     _state = ConnectionState.disconnected;
     _heartbeatTimer?.cancel();
     _emit();
-    _scheduleReconnect();
+    // After an auth failure the socket closing is expected; the
+    // reconnect loop stays stopped until an explicit retry.
+    if (!_authFailed) _scheduleReconnect();
   }
 
   void _scheduleReconnect() {
@@ -564,6 +664,10 @@ class BrainClient {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _reconnectAttempts = 0;
+    // App resume is an explicit-ish retry: the Brain's token may
+    // have been fixed since the refusal. Bounded by lifecycle
+    // events, so this is not a hammer loop.
+    _authFailed = false;
     unawaited(_open());
   }
 
@@ -599,6 +703,9 @@ class BrainClient {
     if (_state == ConnectionState.connected && socket != null) {
       return Future.value(socket);
     }
+    // Auth refused: commands fail loudly at once instead of each
+    // burning a connect timeout behind the refusal.
+    if (_authFailed) return Future.value(null);
     final completer = Completer<BrainSocket?>();
     _openWaiters.add(completer);
     Timer(commandTimeout, () {
@@ -646,10 +753,14 @@ class BrainClient {
       }
     });
     socket.add('cmd:$id:$command');
-    return completer.future.timeout(commandTimeout, onTimeout: () {
+    final res = await completer.future.timeout(commandTimeout, onTimeout: () {
       sub.cancel();
       return null;
     });
+    if (res != null && res.startsWith('ERROR: authentication')) {
+      _failAuth(res);
+    }
+    return res;
   }
 
   // --- Terminal input (uninterpreted; the Brain encodes) ---

@@ -87,8 +87,27 @@ void main() {
     await tester.pumpWidget(TOSFaceApp(client: client, initialHost: ''));
     await tester.pump();
     expect(find.byKey(const Key('brain-host-field')), findsOneWidget);
+    expect(find.byKey(const Key('brain-token-field')), findsOneWidget);
     expect(find.byKey(const Key('brain-connect-button')), findsOneWidget);
     expect(find.text('DISCONNECTED'), findsWidgets);
+    await client.dispose();
+  });
+
+  testWidgets('auth refusal: banner shows and setup reopens for the fix',
+      (tester) async {
+    final socket = FakeSocket();
+    final client = BrainClient(connector: (_) async => socket);
+    await tester.pumpWidget(TOSFaceApp(
+        client: client, initialHost: 'brain.tailnet', initialToken: 'wrong'));
+    await tester.pump();
+    await tester.pump();
+    expect(socket.commands, ['auth:wrong']);
+    socket.answerLast('ERROR: authentication failed — token rejected');
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('loud-refusal-banner')), findsOneWidget);
+    expect(find.textContaining('rejected the auth token'), findsOneWidget);
+    expect(find.byKey(const Key('brain-token-field')), findsOneWidget);
     await client.dispose();
   });
 

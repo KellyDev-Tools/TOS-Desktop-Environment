@@ -282,8 +282,11 @@ test.describe('Brain-owned grid — the display protocol, headless', () => {
         expect(scrolled).toContain('display_snapshot:');
         const parsed = parseDisplay(scrolled!);
         expect(parsed!.snap.display_offset).toBeGreaterThan(0);
-        // Older lines are in this window.
+        // Older lines fill this window from the top row down —
+        // a frame whose top rows are blank is the scroll bug.
         expect(snapText(parsed!.snap)).toContain('gridline');
+        const topRow = parsed!.snap.lines[0].map((s) => s.text).join('');
+        expect(topRow).toContain('gridline');
 
         const back = await client.send('display_scroll:;-10');
         const parsedBack = parseDisplay(back!);

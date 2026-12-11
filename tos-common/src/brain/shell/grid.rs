@@ -168,8 +168,12 @@ impl ScreenGrid {
         let display_offset = content.display_offset;
         let mut lines: Vec<Vec<GridSpan>> = vec![Vec::new(); self.rows];
         for indexed in content.display_iter {
-            let line_idx = indexed.point.line.0;
-            if line_idx < 0 || line_idx as usize >= self.rows {
+            // The iterator yields grid coordinates: when the
+            // display is scrolled into history, visible lines
+            // carry negative indices and the screen row is
+            // line + display_offset.
+            let row_idx = indexed.point.line.0 + display_offset as i32;
+            if row_idx < 0 || row_idx as usize >= self.rows {
                 continue;
             }
             let cell = &indexed.cell;
@@ -186,7 +190,7 @@ impl ScreenGrid {
             };
             let mut span = span_for_cell(cell);
             span.text = ch.to_string();
-            let row = &mut lines[line_idx as usize];
+            let row = &mut lines[row_idx as usize];
             match row.last_mut() {
                 Some(last) if last.same_style(&span) => last.text.push(ch),
                 _ => row.push(span),
@@ -375,5 +379,23 @@ mod tests {
         assert!(grid.snapshot().display_offset > 0);
         assert!(grid.scroll_to_bottom());
         assert_eq!(grid.snapshot().display_offset, 0);
+    }
+
+    #[test]
+    fn scrolled_snapshot_shows_the_history_window() {
+        let mut grid = ScreenGrid::new(20, 3);
+        for i in 0..10 {
+            grid.feed(format!("line {}\r\n", i).as_bytes());
+        }
+        // One screenful up: every row of the frame is history.
+        grid.scroll(3);
+        let text = grid.visible_text();
+        let rows: Vec<&str> = text.iter().map(|l| l.trim()).collect();
+        assert_eq!(rows, ["line 5", "line 6", "line 7"]);
+        // Further than a screenful: still a full frame, not blank.
+        grid.scroll(3);
+        let text = grid.visible_text();
+        let rows: Vec<&str> = text.iter().map(|l| l.trim()).collect();
+        assert_eq!(rows, ["line 2", "line 3", "line 4"]);
     }
 }

@@ -54,6 +54,28 @@ List<CapturedInput> _textWithEnters(String text) {
   return out;
 }
 
+/// Soft keyboards disagree on how Enter and Backspace arrive:
+/// some commit them as text (a newline, a sentinel deletion —
+/// seen by the field diff), some deliver them only as key
+/// events, some do both. Both paths stay live; this gate lets
+/// the first arrival of a key through and suppresses the
+/// duplicate from the other path. (On the maintainer's Pixel,
+/// Enter arrives only as a key event; dropping it there, on
+/// the assumption the diff would carry it, ate every Enter.)
+class KeyArrivalGate {
+  KeyArrivalGate({this.window = const Duration(milliseconds: 100)});
+
+  final Duration window;
+  final Map<String, DateTime> _lastAdmitted = {};
+
+  bool admit(String key, DateTime now) {
+    final last = _lastAdmitted[key];
+    if (last != null && now.difference(last) < window) return false;
+    _lastAdmitted[key] = now;
+    return true;
+  }
+}
+
 /// Web `KeyboardEvent.key` names for the named keys the Brain's
 /// encoder understands, keyed by Flutter's logical key label.
 /// The event vocabulary is the capturer's own terms; the Brain

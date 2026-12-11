@@ -64,6 +64,7 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
   final _hostController = TextEditingController();
   final _inputController = TextEditingController(text: inputSentinel);
   final _inputFocus = FocusNode();
+  final _keyGate = KeyArrivalGate();
   bool _editingHost = false;
   bool _hostLoaded = false;
   String? _refusal;
@@ -166,6 +167,9 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
       if (input.text != null) {
         unawaited(_guard(_client.sendText(input.text!), input.text!));
       } else if (input.key != null) {
+        // Enter/Backspace may also arrive as key events; the
+        // gate suppresses whichever copy comes second.
+        if (!_keyGate.admit(input.key!.key, DateTime.now())) continue;
         unawaited(_guard(_client.sendKey(input.key!), input.key!.key));
       }
     }
@@ -185,11 +189,14 @@ class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
     final named = namedKeyNames[label];
     final fKey = RegExp(r'^F([1-9]|1[0-2])$').hasMatch(label) ? label : null;
     if (named != null || fKey != null) {
-      // Plain Enter/Backspace also arrive through the field diff;
-      // sending them here too would double them. Modified or
-      // non-text named keys only exist on this path.
-      if (!ctrl && !alt && (named == 'Enter' || named == 'Backspace')) {
-        return KeyEventResult.ignored;
+      // Plain Enter/Backspace may also arrive through the field
+      // diff, or only here (soft keyboards differ); the gate
+      // suppresses whichever copy comes second.
+      if (!ctrl &&
+          !alt &&
+          (named == 'Enter' || named == 'Backspace') &&
+          !_keyGate.admit(named!, DateTime.now())) {
+        return KeyEventResult.handled;
       }
       final key = named ?? fKey!;
       unawaited(_guard(

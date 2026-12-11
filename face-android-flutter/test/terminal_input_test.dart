@@ -29,4 +29,25 @@ void main() {
       expect(captured.single.text, 'hello');
     });
   });
+
+  group('KeyArrivalGate', () {
+    test('first arrival admitted, duplicate inside window suppressed', () {
+      final gate = KeyArrivalGate();
+      final t0 = DateTime(2026, 12, 10, 19, 49);
+      expect(gate.admit('Enter', t0), isTrue);
+      expect(
+          gate.admit('Enter', t0.add(const Duration(milliseconds: 30))),
+          isFalse);
+      expect(
+          gate.admit('Enter', t0.add(const Duration(milliseconds: 150))),
+          isTrue);
+    });
+
+    test('keys are gated independently', () {
+      final gate = KeyArrivalGate();
+      final t0 = DateTime(2026, 12, 10, 19, 49);
+      expect(gate.admit('Enter', t0), isTrue);
+      expect(gate.admit('Backspace', t0), isTrue);
+    });
+  });
 }

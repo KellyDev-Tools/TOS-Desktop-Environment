@@ -29,7 +29,7 @@ ws_port = 7001
 bind_address = "0.0.0.0"
 uds_path = "/tmp/tos.brain.sock"
 mdns_enabled = true
-remote_access = false
+remote_access = true
 # Connection auth token. When set (here, or in the token file
 # below), a remote face must present it before any command is
 # accepted. Empty + no token file = no connection auth: anything

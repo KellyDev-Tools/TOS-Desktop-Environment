@@ -103,7 +103,7 @@ frozen slice at a time — never the other way round.
 |---|---|---|---|
 | Terminal as animated background | The session as the desktop's living background layer | **Live** (Phase 1; layer-shell face; GNOME shim is Phase 4) | Architecture, Direction Update + §7.2; Visual Design §5 |
 | Brain holds the truth; faces render | One headless daemon; thin faces per machine | **Live** | Architecture §3 |
-| Remote Brain as default topology | Brain on a server (e.g. tkserver); workspace follows the user | **In progress** (Phase 2: config, reconnect, narrowing landed; tkserver end-to-end remains) | Direction Update; §12 reframed |
+| Remote Brain as default topology | Brain on a server (e.g. tkserver); workspace follows the user | **Live** (Phase 2 closed 2026-11-22: config, reconnect, narrowing, and the tkserver end-to-end run all landed) | Direction Update; §12 reframed |
 | Three-stream protocol | Terminal, chip state, prompt — nothing else crosses remotely | **Live** (PR #16) | Architecture, "The remote surface" |
 | Mesh-VPN transport | Tailscale/WireGuard carries identity + encryption; SSH fallback is break-glass | **In progress** (settles at the tkserver run) | Scope Split |
 | Prompt overlay (Unified Prompt) | One input for command, search, AI; summoned, independent, docked to nothing | **Live** for CMD (Phases 1/1.6) | Architecture §7.1 (as corrected by the 0.1.1 note); Features §1 |
@@ -160,7 +160,7 @@ Chips derive from Brain-held state only. Each family below is a
 
 | Element | What it is | Status |
 |---|---|---|
-| App placement experiment | Run location × display location; how visible the choice is by default | **Open experiment** (Phase 3) — Scope Split's four-cell table |
+| App placement experiment | Run location × display location; how visible the choice is by default | **Open experiment** (Phase 3) — Scope Split's four-cell table. The machinery landed 2026-11-22 (Spec 0.1.5 §26.4): catalogue-based routing, all three prominence levels, the launch registry and relaunch. What stays open is the question itself — which prominence is right — decided by use |
 | XR face (Quest) | Locally rendered panels, streamed content; never the viewpoint | **Slot kept** (platform trait exists); Phase 5 — Architecture §15 |
 | Electron face | The May remote-Brain vehicle | **Parked** — lessons carried into the ambient face |
 | Android faces (Flutter + handheld) | Thin remote faces for phone / handheld | **Parked** |

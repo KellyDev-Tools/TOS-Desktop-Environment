@@ -158,6 +158,67 @@ fn encode_query_component(input: &str) -> String {
     out
 }
 
+/// The local auth token file: `$XDG_CONFIG_HOME/tos/auth-token`,
+/// falling back to `~/.config/tos/auth-token`. This is the same
+/// file the Brain resolves its connection token from, so a
+/// co-located face authenticates automatically — the user creates
+/// the file once (mode 600; it is a credential) and never types
+/// the token into the desktop face.
+pub fn auth_token_path_from(
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(dir) = xdg_config_home.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(dir).join("tos").join("auth-token"));
+    }
+    home.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|h| PathBuf::from(h).join(".config").join("tos").join("auth-token"))
+}
+
+/// Token file path from the process environment.
+pub fn auth_token_path() -> Option<PathBuf> {
+    auth_token_path_from(
+        std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )
+}
+
+/// Read the token file. Absent, unreadable, or empty means no
+/// token — a supported configuration (tokenless Brain), never an
+/// error worth crashing or alarming over.
+pub fn read_auth_token(path: &std::path::Path) -> Option<String> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    let token = contents.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+/// The script the shell injects into each surface at document
+/// start, handing the web UI the local token as
+/// `window.__tosAuthToken`. The Svelte face prefers this over any
+/// manually stored token. The value is escaped as a JS string
+/// literal; `<` is unicode-escaped so the token can never break
+/// out of the script context.
+pub fn auth_token_injection_script(token: &str) -> String {
+    let mut escaped = String::with_capacity(token.len());
+    for c in token.chars() {
+        match c {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '<' => escaped.push_str("\\u003c"),
+            c if (c as u32) < 0x20 => {
+                escaped.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => escaped.push(c),
+        }
+    }
+    format!("window.__tosAuthToken = \"{escaped}\";")
+}
+
 /// Where the face listens for prompt commands. One face per user
 /// session, so a per-user runtime path is the right scope.
 pub fn socket_path() -> PathBuf {
@@ -288,6 +349,51 @@ mod tests {
         assert_eq!(FaceCommand::parse("toggle\n"), Some(FaceCommand::TogglePrompt));
         assert_eq!(FaceCommand::parse("self-destruct"), None);
         assert_eq!(FaceCommand::parse(""), None);
+    }
+
+    #[test]
+    fn auth_token_path_prefers_xdg_then_home() {
+        assert_eq!(
+            auth_token_path_from(Some("/xdg"), Some("/home/tim")),
+            Some(PathBuf::from("/xdg/tos/auth-token"))
+        );
+        assert_eq!(
+            auth_token_path_from(None, Some("/home/tim")),
+            Some(PathBuf::from("/home/tim/.config/tos/auth-token"))
+        );
+        assert_eq!(
+            auth_token_path_from(Some("  "), Some("/home/tim")),
+            Some(PathBuf::from("/home/tim/.config/tos/auth-token"))
+        );
+        assert_eq!(auth_token_path_from(None, None), None);
+    }
+
+    #[test]
+    fn read_auth_token_trims_and_tolerates_absence() {
+        let dir = std::env::temp_dir().join(format!(
+            "tos-face-token-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("auth-token");
+        assert_eq!(read_auth_token(&file), None);
+        std::fs::write(&file, "  s3cret\n").unwrap();
+        assert_eq!(read_auth_token(&file).as_deref(), Some("s3cret"));
+        std::fs::write(&file, " \n").unwrap();
+        assert_eq!(read_auth_token(&file), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn injection_script_escapes_the_token() {
+        assert_eq!(
+            auth_token_injection_script("s3cret"),
+            "window.__tosAuthToken = \"s3cret\";"
+        );
+        assert_eq!(
+            auth_token_injection_script("a\"b\\c</script>"),
+            "window.__tosAuthToken = \"a\\\"b\\\\c\\u003c/script>\";"
+        );
     }
 
     #[test]

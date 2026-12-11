@@ -15,7 +15,9 @@ use crate::shell::{OscEvent, OscParser};
 // write and every output chunk is logged to stderr in escaped
 // form, so the two directions can be compared byte for byte. Off
 // by default, and capped per direction so a long session cannot
-// flood the log.
+// flood the log. Input written while the terminal's echo is
+// disabled is never traced (Architecture §26.3): the trace must
+// not become a password log.
 // ---------------------------------------------------------------------
 
 static PTY_TRACE_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -67,6 +69,102 @@ fn trace_pty_bytes(dir: &str, counter: &std::sync::atomic::AtomicU64, data: &[u8
         escape_trace_bytes(shown),
         more
     );
+}
+
+/// The terminal state the password gate reads at input time
+/// (Architecture §26.3).
+///
+/// ECHO alone cannot be the signal: an interactive shell's line
+/// editor (bash readline, zsh ZLE, fish) runs with ECHO and
+/// ICANON both off at the prompt and echoes by redrawing, so
+/// "echo off" is the normal state of ordinary typing. What
+/// distinguishes a password read is the combination:
+///
+/// - password prompts (sudo, ssh, passwd, getpass, `read -s`)
+///   read a line with ECHO off and ICANON on, or in raw mode
+///   under a foreground program that is not the shell;
+/// - the shell prompt is ECHO off, ICANON off, with the shell
+///   itself in the foreground process group.
+///
+/// So input is modelled only when echo is on (the terminal
+/// itself displays it), or when the shell's own line editor is
+/// foreground in raw mode (the shell displays it). Everything
+/// else — canonical no-echo, raw mode under any other program
+/// (vim, a REPL, an ssh session), and any state that cannot be
+/// read — is withheld. Unreadable withholds rather than models:
+/// the cost of a false withhold is chips not filtering, the
+/// cost of a false capture is a password held by the Brain and
+/// published to every face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TerminalInputMode {
+    echo: bool,
+    canonical: bool,
+    foreground_is_shell: bool,
+}
+
+impl TerminalInputMode {
+    /// Whether input written in this state may be captured by
+    /// the input-line model and the byte trace.
+    fn capture_allowed(self) -> bool {
+        self.echo || (!self.canonical && self.foreground_is_shell)
+    }
+}
+
+/// Read the gate's terminal state from the PTY master fd.
+/// `None` when it cannot be read — no fd, or tcgetattr failed —
+/// which the gate treats as "not proven safe to capture".
+fn terminal_input_mode(
+    master: &dyn MasterPty,
+    shell_pid: Option<u32>,
+) -> Option<TerminalInputMode> {
+    #[cfg(unix)]
+    {
+        let fd = master.as_raw_fd()?;
+        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(fd, &mut termios) } != 0 {
+            return None;
+        }
+        let foreground = unsafe { libc::tcgetpgrp(fd) };
+        Some(TerminalInputMode {
+            echo: termios.c_lflag & libc::ECHO != 0,
+            canonical: termios.c_lflag & libc::ICANON != 0,
+            foreground_is_shell: foreground > 0
+                && shell_pid == Some(foreground as u32),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (master, shell_pid);
+        None
+    }
+}
+
+/// Feed one input chunk to the input-line model, gated on the
+/// terminal state (Architecture §26.3). A chunk the gate does
+/// not prove safe is withheld whole: the model forgets what it
+/// held and desyncs, so no fragment of a password is ever held
+/// or published. If a withheld chunk contained a submit, the
+/// first capturable chunk afterwards resets the model to
+/// known-empty before feeding: the program has finished reading
+/// its secret and the shell is presenting a fresh line.
+fn model_input(
+    input_line: &mut super::input_line::InputLine,
+    gated_submit_pending: &mut bool,
+    capture: bool,
+    data: &[u8],
+) {
+    if capture {
+        if *gated_submit_pending {
+            *input_line = super::input_line::InputLine::new();
+            *gated_submit_pending = false;
+        }
+        input_line.feed(data);
+    } else {
+        input_line.forget();
+        if data.contains(&b'\r') || data.contains(&b'\n') {
+            *gated_submit_pending = true;
+        }
+    }
 }
 
 /// Cap on the raw scrollback the Brain retains per shell (Phase 1.5).
@@ -199,6 +297,10 @@ pub struct PtyShell {
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
     _child: Box<dyn Child + Send + Sync>,
+    /// The shell's pid, so the password gate can tell the shell's
+    /// own line editor (foreground, raw mode) from a password
+    /// prompt under another program (Architecture §26.3).
+    shell_pid: Option<u32>,
     ipc: Arc<Mutex<Option<std::sync::Weak<crate::brain::ipc_handler::IpcHandler>>>>,
     /// The session's screen grid: the one emulation of this
     /// terminal, fed by the read loop from the PTY stream.
@@ -206,8 +308,16 @@ pub struct PtyShell {
     activity: Arc<PtyActivity>,
     alive: Arc<std::sync::atomic::AtomicBool>,
     /// Phase 1.7 (dynamic chips): model of the shell's input
-    /// line, fed from the same bytes write() forwards to the PTY.
+    /// line, fed from the same bytes write() forwards to the PTY
+    /// — except bytes the password gate withholds, which are
+    /// never modelled (Architecture §26.3).
     input_line: super::input_line::InputLine,
+    /// A submit arrived while input was gated (a password was
+    /// entered and submitted). When capture is back, the shell is
+    /// presenting a fresh line, so the model may reset to
+    /// known-empty instead of waiting desynced for the next
+    /// submit to resync it.
+    gated_submit_pending: bool,
     /// The chip filter last published to state, so write() only
     /// touches state (and bumps versions) when it changes.
     chip_filter_sent: Option<String>,
@@ -367,11 +477,13 @@ impl PtyShell {
             writer,
             master: pair.master,
             _child: child,
+            shell_pid: child_pid,
             ipc,
             grid,
             activity,
             alive,
             input_line: super::input_line::InputLine::new(),
+            gated_submit_pending: false,
             chip_filter_sent: None,
         })
     }
@@ -430,7 +542,16 @@ impl PtyShell {
     }
 
     pub fn write(&mut self, data: &[u8]) -> anyhow::Result<()> {
-        trace_pty_bytes("in", &PTY_TRACE_IN, data);
+        // Password gate (Architecture §26.3): read the terminal
+        // state before forwarding the chunk. A program that reads
+        // a password restores echo as soon as the submitting
+        // Enter lands, so checking after the write could read a
+        // capturable state for a chunk that was a password.
+        let capture = terminal_input_mode(&*self.master, self.shell_pid)
+            .is_some_and(|mode| mode.capture_allowed());
+        if capture {
+            trace_pty_bytes("in", &PTY_TRACE_IN, data);
+        }
         // Phase 1.6: a write containing Enter submits a command —
         // the completion watcher uses this (plus output quiescence)
         // to know when to re-issue the directory listing.
@@ -453,9 +574,16 @@ impl PtyShell {
         }
         // Phase 1.7 (dynamic chips): model the shell's input line
         // from the same bytes, so the chip set can filter against
-        // the word being typed. Only the derived filter is
-        // published, and only when it changes.
-        self.input_line.feed(data);
+        // the word being typed — gated, so a password is never
+        // modelled (Architecture §26.3). Only the derived filter
+        // is published, and only when it changes; a gated chunk
+        // clears any fragment published before it.
+        model_input(
+            &mut self.input_line,
+            &mut self.gated_submit_pending,
+            capture,
+            data,
+        );
         let filter = self.input_line.fragment();
         if filter != self.chip_filter_sent {
             self.chip_filter_sent = filter.clone();
@@ -819,5 +947,271 @@ mod tests {
         let mut buf = ScrollbackBuffer::new(4);
         buf.append(b"abcdefghij");
         assert_eq!(buf.snapshot(), b"ghij");
+    }
+
+    #[test]
+    fn gated_input_is_withheld_from_the_model() {
+        let mut line = crate::brain::shell::input_line::InputLine::new();
+        let mut gated = false;
+
+        // Echo on: modelled as today.
+        model_input(&mut line, &mut gated, true, b"sudo ls");
+        assert_eq!(line.fragment().as_deref(), Some("ls"));
+
+        // Echo off: the password chunk is withheld whole, and the
+        // fragment published before it is cleared.
+        model_input(&mut line, &mut gated, false, b"hunter2");
+        assert_eq!(line.fragment(), None);
+        assert!(!gated, "no submit yet");
+
+        // The submitting Enter, still echo-off, is withheld too.
+        model_input(&mut line, &mut gated, false, b"\r");
+        assert_eq!(line.fragment(), None);
+        assert!(gated);
+
+        // Echo back: the shell presents a fresh line, so the model
+        // resets and the next command filters immediately.
+        model_input(&mut line, &mut gated, true, b"pw");
+        assert_eq!(line.fragment().as_deref(), Some("pw"));
+        assert!(!gated);
+    }
+
+    #[test]
+    fn uncapturable_input_withholds_and_clears() {
+        let mut line = crate::brain::shell::input_line::InputLine::new();
+        let mut gated = false;
+        model_input(&mut line, &mut gated, true, b"ls");
+        assert_eq!(line.fragment().as_deref(), Some("ls"));
+        // Not proven safe to capture: do not capture.
+        model_input(&mut line, &mut gated, false, b"secret\r");
+        assert_eq!(line.fragment(), None);
+        assert!(gated);
+    }
+
+    #[test]
+    fn gated_without_submit_stays_desynced_after_capture_returns() {
+        let mut line = crate::brain::shell::input_line::InputLine::new();
+        let mut gated = false;
+        model_input(&mut line, &mut gated, true, b"read -s x; ec");
+        // Echo off for a single secret read, no submit inside it,
+        // then echo returns mid-line: the model cannot know the
+        // line, so it stays desynced (no filter beats a wrong one)
+        // until the submit resyncs it.
+        model_input(&mut line, &mut gated, false, b"q");
+        model_input(&mut line, &mut gated, true, b"ho");
+        assert_eq!(line.fragment(), None);
+        model_input(&mut line, &mut gated, true, b"\r");
+        model_input(&mut line, &mut gated, true, b"ls");
+        assert_eq!(line.fragment().as_deref(), Some("ls"));
+    }
+
+    #[test]
+    fn capture_decision_distinguishes_prompt_from_password() {
+        let mode = |echo, canonical, foreground_is_shell| TerminalInputMode {
+            echo,
+            canonical,
+            foreground_is_shell,
+        };
+        // Terminal echoes it: visible input, modelled.
+        assert!(mode(true, true, false).capture_allowed());
+        assert!(mode(true, false, false).capture_allowed());
+        // Shell line editor at the prompt: echo and canonical
+        // both off, shell foreground, shell redraws the line.
+        // Ordinary typing — modelled. (bash readline, zsh ZLE and
+        // fish all sit in exactly this state at the prompt.)
+        assert!(mode(false, false, true).capture_allowed());
+        // Canonical no-echo is a password read, whoever runs it —
+        // including a shell builtin like `read -s`, where the
+        // shell itself is foreground.
+        assert!(!mode(false, true, true).capture_allowed());
+        assert!(!mode(false, true, false).capture_allowed());
+        // Raw mode under another program (vim, a REPL, an ssh
+        // session): not the shell's line, never modelled.
+        assert!(!mode(false, false, false).capture_allowed());
+    }
+
+    /// Regression: an interactive bash prompt sits in raw
+    /// no-echo mode (readline), which an echo-only gate mistook
+    /// for a password prompt and withheld all typing, killing
+    /// dynamic chips. The prompt must model; `read -s` in the
+    /// same shell must not.
+    #[cfg(unix)]
+    #[test]
+    fn bash_prompt_models_and_read_s_withholds() {
+        use portable_pty::{CommandBuilder, PtySize};
+        use std::time::{Duration, Instant};
+
+        if !std::path::Path::new("/bin/bash").exists() {
+            return;
+        }
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("openpty");
+        let mut cmd = CommandBuilder::new("/bin/bash");
+        cmd.args(["--login"]);
+        cmd.env("TERM", "xterm-256color");
+        let mut child = pair.slave.spawn_command(cmd).expect("spawn bash");
+        drop(pair.slave);
+        let shell_pid = child.process_id();
+        let master = pair.master;
+        let mut writer = master.take_writer().expect("writer");
+        let mut reader = master.try_clone_reader().expect("reader");
+        let drain = thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+            }
+        });
+
+        fn wait_mode(
+            master: &dyn MasterPty,
+            shell_pid: Option<u32>,
+            want: impl Fn(TerminalInputMode) -> bool,
+            what: &str,
+        ) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if terminal_input_mode(master, shell_pid).is_some_and(&want) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("terminal never reached {what}");
+        }
+        let capture_now = |master: &dyn MasterPty| {
+            terminal_input_mode(master, shell_pid)
+                .is_some_and(|mode| mode.capture_allowed())
+        };
+        // The readline prompt state specifically — not the echo-on
+        // state the PTY starts in before bash sets raw mode.
+        let at_prompt = |mode: TerminalInputMode| {
+            !mode.echo && !mode.canonical && mode.foreground_is_shell
+        };
+
+        // At the prompt: readline raw mode, but capturable.
+        wait_mode(&*master, shell_pid, at_prompt, "readline prompt mode");
+        let mut line = crate::brain::shell::input_line::InputLine::new();
+        let mut gated = false;
+        let capture = capture_now(&*master);
+        writer.write_all(b"sh").expect("type at prompt");
+        model_input(&mut line, &mut gated, capture, b"sh");
+        assert_eq!(line.fragment().as_deref(), Some("sh"));
+
+        // Submit a silent read; while it waits, typing withholds.
+        writer
+            .write_all(b"\x15read -s -p PW: x\r")
+            .expect("submit read -s");
+        wait_mode(
+            &*master,
+            shell_pid,
+            |mode| !mode.capture_allowed(),
+            "gated password mode",
+        );
+        let capture = capture_now(&*master);
+        writer.write_all(b"hunter2").expect("type password");
+        model_input(&mut line, &mut gated, capture, b"hunter2");
+        assert_eq!(line.fragment(), None, "password must not fragment");
+
+        writer.write_all(b"\r").expect("submit password");
+        wait_mode(&*master, shell_pid, at_prompt, "readline prompt mode");
+
+        drop(writer);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = drain.join();
+    }
+
+    /// Recognition against a real PTY: a program disables echo
+    /// (as sudo/ssh do), the gate withholds the password typed
+    /// into it, echo returns, and modelling resumes.
+    #[cfg(unix)]
+    #[test]
+    fn password_typed_into_a_real_pty_is_not_modelled() {
+        use portable_pty::{CommandBuilder, PtySize};
+        use std::time::{Duration, Instant};
+
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("openpty");
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.args([
+            "-c",
+            "stty -echo; printf 'ready\\n'; read x; stty echo; \
+             printf 'done\\n'; read y; printf 'got:%s\\n' \"$y\"",
+        ]);
+        let mut child = pair.slave.spawn_command(cmd).expect("spawn sh");
+        drop(pair.slave);
+        let master = pair.master;
+        let mut writer = master.take_writer().expect("writer");
+        // Drain output so the child never blocks on a full buffer.
+        let mut reader = master.try_clone_reader().expect("reader");
+        let drain = thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            let mut seen = Vec::new();
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buf[..n]);
+            }
+            seen
+        });
+
+        fn wait_capture(master: &dyn MasterPty, shell_pid: Option<u32>, want: bool) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let capture = terminal_input_mode(master, shell_pid)
+                    .is_some_and(|mode| mode.capture_allowed());
+                if capture == want {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("capture never became {want}");
+        }
+
+        let mut line = crate::brain::shell::input_line::InputLine::new();
+        let mut gated = false;
+
+        let shell_pid = child.process_id();
+        wait_capture(&*master, shell_pid, false);
+        // The password and its Enter, gated by the live terminal
+        // state exactly as write() gates them.
+        let capture = terminal_input_mode(&*master, shell_pid)
+            .is_some_and(|mode| mode.capture_allowed());
+        writer.write_all(b"hunter2\r").expect("write password");
+        model_input(&mut line, &mut gated, capture, b"hunter2\r");
+        assert_eq!(line.fragment(), None, "password must not fragment");
+        assert!(gated);
+
+        wait_capture(&*master, shell_pid, true);
+        let capture = terminal_input_mode(&*master, shell_pid)
+            .is_some_and(|mode| mode.capture_allowed());
+        writer.write_all(b"visible").expect("write visible");
+        model_input(&mut line, &mut gated, capture, b"visible");
+        assert_eq!(line.fragment().as_deref(), Some("visible"));
+        writer.write_all(b"\r").expect("submit visible");
+
+        drop(writer);
+        let _ = child.wait();
+        let output = drain.join().expect("drain thread");
+        let output = String::from_utf8_lossy(&output);
+        assert!(
+            !output.contains("hunter2"),
+            "echo-off input must not render: {output:?}"
+        );
+        assert!(output.contains("got:visible"), "output: {output:?}");
     }
 }

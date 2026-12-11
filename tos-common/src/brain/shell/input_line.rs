@@ -208,6 +208,22 @@ impl InputLine {
         }
     }
 
+    /// Forget the modelled line entirely and desync. Used when
+    /// input arrives that must not be modelled at all — typed
+    /// while the terminal's echo is disabled, as at a password
+    /// prompt (Architecture §26.3). The bytes are never fed, so
+    /// nothing of them is held; whatever was modelled before is
+    /// dropped too, since the line it described is no longer the
+    /// line being edited. The model resyncs at the next submit /
+    /// Ctrl+C / Ctrl+U fed after echo returns, like any desync.
+    pub fn forget(&mut self) {
+        self.line.clear();
+        self.utf8_pending.clear();
+        self.seq.clear();
+        self.in_paste = false;
+        self.synced = false;
+    }
+
     /// The fragment of the word currently being typed: the text
     /// after the last space, then after the last '/' within it
     /// (so `cd ~/Doc` filters on `Doc`). None when the model is
@@ -362,5 +378,26 @@ mod tests {
         assert_eq!(m.fragment().as_deref(), Some("café"));
         m.feed(&[0x7F]);
         assert_eq!(m.fragment().as_deref(), Some("caf"));
+    }
+
+    #[test]
+    fn forget_drops_the_line_and_desyncs_until_a_resync() {
+        // A fragment was live when echo-off input arrived: it is
+        // dropped, not left published.
+        let mut m = fed(b"sudo ls");
+        assert_eq!(m.fragment().as_deref(), Some("ls"));
+        m.forget();
+        assert_eq!(m.fragment(), None);
+
+        // Typing fed after a forget does not fragment — the model
+        // no longer knows what line it is looking at.
+        m.feed(b"next");
+        assert_eq!(m.fragment(), None);
+
+        // The next submit resyncs to known-empty, as with any
+        // desync, and modelling resumes.
+        m.feed(b"\r");
+        m.feed(b"pw");
+        assert_eq!(m.fragment().as_deref(), Some("pw"));
     }
 }

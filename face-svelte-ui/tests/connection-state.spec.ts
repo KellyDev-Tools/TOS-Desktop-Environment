@@ -573,4 +573,50 @@ test.describe('Connection-state machine — mocked Brain transitions', () => {
             await rig.context.close();
         }
     });
+
+    test('case 9: unconfigured face presents connection setup; saving persists and authenticates first', async ({ browser }) => {
+        // No saved host, no ?brain=, default loopback Brain down:
+        // the prompt surface must present setup, not a dead
+        // DISCONNECTED prompt.
+        const local = new MockBrain(mockState(['LOCAL-SECTOR']), ['LOCAL GRID ONLINE']);
+        local.accepting = false;
+        const remote = new MockBrain(mockState(['TK-SERVER']), ['TK REMOTE GRID']);
+        const context = await browser.newContext();
+        try {
+            const prompt = await context.newPage();
+            await prompt.clock.install();
+            await prompt.routeWebSocket(LOCAL_URL, local.handler);
+            await prompt.routeWebSocket(REMOTE_URL, remote.handler);
+            await prompt.goto(`${FACE_URL}/?surface=prompt`);
+
+            const setup = prompt.getByTestId('connection-setup');
+            await expect(setup).toBeVisible();
+            await expect(prompt.getByTestId('setup-token')).toBeVisible();
+
+            await prompt.getByTestId('setup-host').fill('remote.tos.test');
+            await prompt.getByTestId('setup-port').fill('7001');
+            await prompt.getByTestId('setup-token').fill('s3cret');
+            await prompt.getByTestId('setup-connect').click();
+
+            // Persisted for next start…
+            await expect
+                .poll(() =>
+                    prompt.evaluate(() => [
+                        localStorage.getItem('tos_remote_host'),
+                        localStorage.getItem('tos_auth_token')
+                    ])
+                )
+                .toEqual([REMOTE_URL, 's3cret']);
+            // …the token is the first command on the wire…
+            await expect
+                .poll(() => remote.received.length)
+                .toBeGreaterThan(0);
+            expect(remote.received[0]).toMatch(/^cmd:[^:]+:auth:s3cret$/);
+            // …and setup gives way to the prompt once connected.
+            await expect(prompt.getByTestId('prompt-input')).toBeVisible();
+            await expect(setup).toBeHidden();
+        } finally {
+            await context.close();
+        }
+    });
 });

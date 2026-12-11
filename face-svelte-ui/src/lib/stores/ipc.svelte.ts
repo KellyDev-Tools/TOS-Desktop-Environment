@@ -23,6 +23,68 @@ let activeWsUrl = $state<string | null>(null);
 const DEFAULT_WS_HOST = '127.0.0.1';
 const DEFAULT_WS_URL = `wss://${DEFAULT_WS_HOST}:7001`;
 
+// --- Connection auth & first-run setup ---
+//
+// A token is presented as the first command on every connect
+// when one is available. Sources, in order: the token the local
+// shell injected from the token file (`window.__tosAuthToken` —
+// the co-located face authenticates automatically, no manual
+// entry), then a token saved from the connection setup form
+// (localStorage `tos_auth_token`). Neither = present nothing,
+// for Brains that run without connection auth.
+//
+// `hostConfigured` records whether any host source existed at
+// load (?brain=, Electron, saved localStorage). A face with no
+// configured host that cannot connect is unconfigured, and the
+// UI presents connection setup in-face instead of a dead
+// DISCONNECTED state — env vars are overrides, not requirements.
+let authError = $state<string | null>(null);
+let authFailed = false;
+let hostConfigured = $state<boolean>(false);
+
+export function getAuthError(): string | null {
+    return authError;
+}
+
+/** True when the local shell injected a token-file token. The
+ *  setup form must not demand a token in that case. */
+export function hasInjectedAuthToken(): boolean {
+    if (typeof window === 'undefined') return false;
+    const injected = (window as unknown as { __tosAuthToken?: unknown }).__tosAuthToken;
+    return typeof injected === 'string' && injected.trim().length > 0;
+}
+
+function resolveAuthToken(): string | null {
+    if (typeof window === 'undefined') return null;
+    const injected = (window as unknown as { __tosAuthToken?: unknown }).__tosAuthToken;
+    if (typeof injected === 'string' && injected.trim().length > 0) {
+        return injected.trim();
+    }
+    const saved = localStorage.getItem('tos_auth_token');
+    return saved && saved.trim().length > 0 ? saved.trim() : null;
+}
+
+/** Persist (or clear) the manually entered token. An injected
+ *  token-file value still wins at connect time. */
+export function setAuthToken(token: string): void {
+    if (typeof window === 'undefined') return;
+    const trimmed = token.trim();
+    if (trimmed) {
+        localStorage.setItem('tos_auth_token', trimmed);
+    } else {
+        localStorage.removeItem('tos_auth_token');
+    }
+    authError = null;
+    authFailed = false;
+}
+
+/** Unconfigured and not connected: present connection setup.
+ *  (An unconfigured face whose default loopback Brain answers
+ *  needs no setup — it is simply connected.) */
+export function needsConnectionSetup(): boolean {
+    return !hostConfigured && connectionState !== 'connected';
+}
+
 type IpcRawListener = (message: string) => void;
 const rawListeners = new Set<IpcRawListener>();
 
@@ -54,15 +116,18 @@ if (typeof window !== 'undefined') {
     const isLocalhost = windowHost === 'localhost' || windowHost === '127.0.0.1';
     
     if (queryBrain) {
+        hostConfigured = true;
         activeWsUrl = queryBrain.startsWith('ws://') ? queryBrain.replace('ws://', 'wss://') : queryBrain;
         console.log(`[IPC] Initialized with ?brain= URL: ${activeWsUrl}`);
     } else if (isElectron) {
+        hostConfigured = true;
         // Under Electron custom protocols (like tos-app://), windowHost is 'renderer'.
         // Bypass remote migration overrides completely and prioritize saved url, or fallback to wss.
         activeWsUrl = saved || 'wss://127.0.0.1:7001';
         console.log(`[IPC] Electron detected. Initialized activeWsUrl: ${activeWsUrl}`);
     } else {
         if (saved) {
+            hostConfigured = true;
             // Migration: If saved is localhost but we are accessing remotely, override to current host
             try {
                 const savedUrl = new URL(saved);
@@ -97,6 +162,7 @@ export function getActiveWsUrl(): string | null {
 
 export function setActiveWsUrl(url: string) {
     activeWsUrl = url;
+    hostConfigured = true;
     if (typeof window !== 'undefined') {
         localStorage.setItem('tos_remote_host', url);
     }
@@ -156,7 +222,12 @@ let commandQueue: Promise<any> = Promise.resolve();
 let openWaiters: Array<(sock: WebSocket | null) => void> = [];
 
 function waitForOpen(timeoutMs: number): Promise<WebSocket | null> {
-    if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve(ws);
+    if (ws && ws.readyState === WebSocket.OPEN && connectionState === 'connected') {
+        return Promise.resolve(ws);
+    }
+    // Auth refused: fail loudly at once instead of burning the
+    // connect wait behind the refusal.
+    if (authFailed) return Promise.resolve(null);
     return new Promise((resolve) => {
         const waiter = (sock: WebSocket | null) => {
             clearTimeout(timer);
@@ -184,7 +255,11 @@ export function sendCommand(cmd: string): Promise<string | null> {
                 if (typeof event.data === 'string' && event.data.startsWith(`res:${id}:`)) {
                     activeWs.removeEventListener('message', handler);
                     const response = event.data.substring(id.length + 5);
-                    
+
+                    if (response.startsWith('ERROR: authentication')) {
+                        failAuth(response);
+                    }
+
                     if (response === 'CONFIRMATION_REQUIRED') {
                         sendCommand('get_state_delta:' + tosState.version).then(res => {
                             if (res && res !== 'NO_CHANGE') {
@@ -239,11 +314,77 @@ function resetHeartbeat() {
     }, HEARTBEAT_TIMEOUT_MS);
 }
 
+/** Auth was refused: surface it loudly and stop the reconnect
+ *  loop — a wrong or missing token will not fix itself, and
+ *  hammering the Brain with it helps no one. Explicit connect
+ *  (setup form) or a wake event retries. */
+function failAuth(response: string): void {
+    if (authFailed) return;
+    authFailed = true;
+    authError = response.includes('authentication required')
+        ? 'Brain requires an auth token — enter it in connection setup.'
+        : 'Brain rejected the auth token — check it matches the Brain\'s configured token.';
+    console.warn('[IPC] Authentication refused; not reconnecting until setup changes.');
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+    cleanup();
+    try {
+        ws?.close();
+    } catch {}
+    ws = null;
+    // Queued commands fail loudly now, not after their timeouts.
+    const waiters = openWaiters;
+    openWaiters = [];
+    waiters.forEach((w) => w(null));
+}
+
+/** Present the token as the first command on a fresh socket,
+ *  ahead of the sequential queue. Resolves true when the Brain
+ *  accepted it (or no token is available to present). */
+function authenticate(sock: WebSocket): Promise<boolean> {
+    const token = resolveAuthToken();
+    if (!token) return Promise.resolve(true);
+    return new Promise((resolve) => {
+        const id = Math.random().toString(36).substring(7);
+        const timer = setTimeout(() => {
+            sock.removeEventListener('message', handler);
+            failAuth('ERROR: authentication failed — no answer');
+            resolve(false);
+        }, 5000);
+        const handler = (event: MessageEvent) => {
+            if (typeof event.data === 'string' && event.data.startsWith(`res:${id}:`)) {
+                clearTimeout(timer);
+                sock.removeEventListener('message', handler);
+                const response = event.data.substring(id.length + 5);
+                if (response.startsWith('ERROR')) {
+                    failAuth(response);
+                    resolve(false);
+                } else {
+                    resolve(true);
+                }
+            }
+        };
+        sock.addEventListener('message', handler);
+        sock.send(`cmd:${id}:auth:${token}`);
+    });
+}
+
 // --- WebSocket Lifecycle ---
 
 export function connect(customUrl?: string): void {
-    if (ws && ws.readyState === WebSocket.OPEN) return;
-    if (connectionState === 'connecting') return;
+    // An explicit target (connection setup) wins over an
+    // in-flight attempt to the old target; a bare connect()
+    // during connecting is a no-op.
+    if (!customUrl && ws && ws.readyState === WebSocket.OPEN && connectionState === 'connected') return;
+    if (!customUrl && connectionState === 'connecting') return;
+    // Explicit connect is the retry after an auth refusal.
+    authFailed = false;
+    authError = null;
+    if (customUrl && connectionState === 'connecting') {
+        disconnect();
+    }
 
     if (!customUrl && typeof window !== 'undefined' && 'tosElectron' in window) {
         const electron = (window as any).tosElectron;
@@ -290,8 +431,17 @@ function proceedConnect(targetUrl: string): void {
         scheduleReconnect();
         return;
     }
+    const sock = ws;
 
-    ws.onopen = () => {
+    ws.onopen = async () => {
+        // Auth first, ahead of the queue: queued type-ahead waits
+        // and the state reads 'connecting' until the Brain
+        // accepts the token.
+        const sock = ws;
+        if (!sock) return;
+        const authed = await authenticate(sock);
+        if (!authed || ws !== sock) return;
+        authError = null;
         connectionState = 'connected';
         reconnectAttempts = 0;
         const waiters = openWaiters;
@@ -347,12 +497,16 @@ function proceedConnect(targetUrl: string): void {
     };
 
     ws.onclose = () => {
+        // A stale socket (replaced by an explicit connect to a
+        // new target) must not clobber the live connection.
+        if (ws !== sock) return;
         console.warn('[IPC] Connection closed');
         cleanup();
-        scheduleReconnect();
+        if (!authFailed) scheduleReconnect();
     };
 
     ws.onerror = (err) => {
+        if (ws !== sock) return;
         console.error('[IPC] WebSocket error:', err);
         // onclose will fire after onerror, which handles cleanup
     };
@@ -402,6 +556,9 @@ if (typeof window !== 'undefined') {
             reconnectTimer = null;
         }
         reconnectAttempts = 0;
+        // Wake is a bounded retry (the Brain's token may have
+        // been fixed since the refusal), not a hammer loop.
+        authFailed = false;
         connect();
     };
     window.addEventListener('online', wakeReconnect);

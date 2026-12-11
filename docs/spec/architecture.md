@@ -2,7 +2,9 @@
 
 **Purpose:** This document is the single source of truth for the architecture and visual design of **TOS** (**Terminal On Steroids**). It defines system structure, process boundaries, IPC contracts, the visual hierarchy, rendering model, input abstraction, security, and all platform behaviour. The terminal and command line are the absolute centre of every design decision. All features exist to augment the terminal, never to bypass it.
 
-**Version:** 0.1.4
+**Version:** 0.1.5
+
+> **Spec 0.1.5 — 2026-12-10:** Remote connections authenticate. "The remote surface" gains the connection-auth contract: when a token is configured (`[remote] auth_token`, else the token file at `$XDG_CONFIG_HOME/tos/auth-token`), a network caller must present `auth:<token>` before any stream command is accepted or any push is sent; a wrong token closes the connection, and an unauthenticated socket times out. No token configured is mesh-only trust, warned about loudly at startup. A co-located face sources the token from the same local file and authenticates automatically. And an unconfigured face presents connection setup in-face (host + token, persisted) — environment variables are overrides, never requirements. Decided by Timothy, 2026-12-10, after the Brain proved reachable over the LAN: network position alone is too weak a boundary. The 0.1.4 text is preserved in git history.
 
 > **Spec 0.1.4 — 2026-11-22:** Terminal emulation moves into the Brain. New §26.3 defines the model: the Brain parses each session's PTY stream once, into a screen grid it owns; faces receive display state and paint it, and hand the Brain raw, uninterpreted input events, which the Brain encodes into PTY bytes using the emulation state it owns. This supersedes the Spec 0.1.2 note's face-rendering requirement ("canvas, not DOM" — the question it answered no longer exists, because no face renders the stream), the face-rendering model in §26.2 and §27.1 as they apply to the terminal surface, and the terminal stream's command set in "The remote surface" above. §7.2 gains a governing note: Terminal Output Modules are paint treatments over the Brain's grid, not stream renderers. Decided by Timothy, 2026-11-22, after the on-device retest recorded in the Roadmap (Phase 1.7 re-scope): every rendering fault of the face era lived in the duplicated emulation in the face. The 0.1.3 text is preserved in git history.
 
@@ -105,6 +107,48 @@ the full surface. Brain→face pushes stay inside the streams —
 `display_update` (terminal) and `state_delta` (chip state) are the
 only broadcasts a remote face receives; `ai_prediction_received` is
 not sent to remote clients.
+
+**Connection authentication.** The streams above are what an
+authenticated caller may ask for; authentication decides who may
+ask. When a token is configured — `[remote] auth_token` in
+`tos.toml`, else the token file at `$XDG_CONFIG_HOME/tos/auth-token`
+(fallback `~/.config/tos/auth-token`) — a network connection
+(WebSocket or TCP) starts unauthenticated: the only accepted command
+is `auth:<token>`, everything else is refused loudly with the
+caller's command id, and no pushes (`state_delta`, `heartbeat`,
+`display_update`) go out. A wrong token is refused and the
+connection closed, so guessing is rate-limited by reconnect; an
+unauthenticated socket that never presents a token is closed after
+a short deadline. Comparison is constant-time, and `auth:` is
+handled in the remote handlers, never dispatched to the IPC layer —
+the token must not reach request logs, and the three-stream surface
+grows by exactly this one verb. With no token configured, auth is
+not enforced and a presented token is a harmless no-op, so a face
+can always present whatever it holds; that configuration is
+mesh-only trust — anything that can reach the Brain can drive the
+terminal — and the Brain warns about it loudly at startup when
+remote access is on. The local UDS path is local-trust (filesystem
+permissions are its boundary) and never requires a token.
+
+The token file is a credential: mode 0600, never synced, published,
+or sent by the Brain. A co-located face reads the same file (the
+desktop shell injects it into the web UI) and authenticates
+automatically — the local face never requires manual token entry.
+A face without a shared filesystem (the phone) takes the token from
+its connection setup and stores it on-device. A rejected or
+required-but-missing token is a loud refusal in the face, and the
+face does not hammer the Brain with reconnects against it; explicit
+reconnect retries.
+
+**First-run connection setup.** A face that starts unconfigured —
+no token file, no stored host or token, no injected configuration —
+presents connection setup in-face: host and token fields,
+save-and-connect, persisted on the device. It must not strand the
+user on a dead DISCONNECTED state, and it must not require
+environment variables or document-hunting; environment variables
+(`TOS_BRAIN_URL` and kin) remain supported as overrides for
+existing setups, never as the only path. When a token file supplies
+the token, setup must not demand one.
 
 ---
 

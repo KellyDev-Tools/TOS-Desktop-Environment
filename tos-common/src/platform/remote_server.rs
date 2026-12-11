@@ -1,6 +1,8 @@
 use crate::brain::ipc_handler::IpcHandler;
 use futures_util::{SinkExt, StreamExt};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::accept_async;
@@ -42,6 +44,12 @@ use webrtc::interceptor::registry::Registry;
 /// refused over remote (see `remote_refusal`). The UDS / local path
 /// keeps the full surface; narrowing applies only where the caller
 /// arrived over the network.
+///
+/// Before any of that, a remote connection must authenticate when
+/// a token is configured (see `ConnectionAuth`): `auth:<token>` is
+/// the one verb accepted ahead of the streams, and it is handled
+/// here rather than dispatched, so the token never reaches IPC
+/// request logs.
 const REMOTE_ALLOWED_PREFIXES: &[&str] = &[
     "display_subscribe",
     "terminal_key",
@@ -66,16 +74,28 @@ const REMOTE_ALLOWED_PREFIXES: &[&str] = &[
 /// in the same framing the real response would have used (a
 /// `cmd:<id>:`-wrapped request gets a `res:<id>:`-wrapped refusal) —
 /// so a parked caller fails visibly instead of hanging.
-fn remote_refusal(request: &str) -> Option<String> {
-    // Unwrap the WebSocket `cmd:<id>:` framing exactly the way
-    // IpcHandler::handle_request does, so the id survives.
-    let (id, command): (Option<&str>, &str) = match request.strip_prefix("cmd:") {
+/// Unwrap the WebSocket `cmd:<id>:` framing exactly the way
+/// IpcHandler::handle_request does, so the id survives.
+fn unwrap_cmd(request: &str) -> (Option<&str>, &str) {
+    match request.strip_prefix("cmd:") {
         Some(rest) => match rest.split_once(':') {
             Some((id, actual)) => (Some(id), actual),
             None => (None, request),
         },
         None => (None, request),
-    };
+    }
+}
+
+/// Wrap a gate reply in the framing the request used.
+fn wrap_reply(id: Option<&str>, message: &str) -> String {
+    match id {
+        Some(id) => format!("res:{}:{}", id, message),
+        None => message.to_string(),
+    }
+}
+
+fn remote_refusal(request: &str) -> Option<String> {
+    let (id, command) = unwrap_cmd(request);
     let prefix = command.split(':').next().unwrap_or(command).trim();
     if REMOTE_ALLOWED_PREFIXES.contains(&prefix) {
         return None;
@@ -84,10 +104,106 @@ fn remote_refusal(request: &str) -> Option<String> {
         "ERROR: {} is not available over a remote connection (three-stream narrowing: terminal, chip state, prompt only)",
         prefix
     );
-    Some(match id {
-        Some(id) => format!("res:{}:{}", id, message),
-        None => message,
-    })
+    Some(wrap_reply(id, &message))
+}
+
+/// How long a remote connection may stay unauthenticated before
+/// the Brain closes it. A face presents its token immediately on
+/// connect, so this only needs to cover a slow TLS handshake and
+/// scheduling hiccups; its job is to bound the lifetime of sockets
+/// that never authenticate (scanners, guessers, stuck clients).
+const AUTH_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Constant-time token comparison: the work done must not depend
+/// on how much of a guessed token is correct. Length difference
+/// is folded into the accumulator rather than short-circuiting.
+fn token_eq(presented: &str, expected: &str) -> bool {
+    let presented = presented.as_bytes();
+    let expected = expected.as_bytes();
+    let mut diff = presented.len() ^ expected.len();
+    for i in 0..presented.len().max(expected.len()) {
+        let a = presented.get(i).copied().unwrap_or(0);
+        let b = expected.get(i).copied().unwrap_or(0);
+        diff |= (a ^ b) as usize;
+    }
+    diff == 0
+}
+
+/// What the auth gate decided about one remote request.
+enum GateOutcome {
+    /// Authenticated (or auth not configured): dispatch normally,
+    /// subject to the three-stream narrowing.
+    Dispatch,
+    /// Answer with this frame; the connection stays open.
+    Reply(String),
+    /// Answer with this frame, then close the connection.
+    ReplyAndClose(String),
+}
+
+/// Per-connection authentication state for a remote (WebSocket or
+/// TCP) caller.
+///
+/// When a token is configured, the connection starts
+/// unauthenticated: the only accepted command is `auth:<token>`,
+/// everything else is refused loudly, and no Brain→face pushes go
+/// out. A wrong token closes the connection, so guessing is
+/// rate-limited by reconnect; a correct one opens the three
+/// streams. When no token is configured the gate is open from the
+/// start (mesh-only trust) and `auth:` is a harmless no-op, so a
+/// face can always present whatever token it holds. The UDS path
+/// never constructs a gate — filesystem permissions are its trust
+/// boundary.
+///
+/// `auth:` is handled here, in the remote handlers, and never
+/// dispatched to the IPC handler: the token must not reach request
+/// logs, and the three-stream surface does not grow a new verb
+/// beyond this one.
+struct ConnectionAuth {
+    expected: Option<Arc<String>>,
+    authenticated: bool,
+    deadline: tokio::time::Instant,
+}
+
+impl ConnectionAuth {
+    fn new(expected: Option<Arc<String>>) -> Self {
+        Self {
+            authenticated: expected.is_none(),
+            expected,
+            deadline: tokio::time::Instant::now() + AUTH_DEADLINE,
+        }
+    }
+
+    fn is_authenticated(&self) -> bool {
+        self.authenticated
+    }
+
+    fn check(&mut self, request: &str) -> GateOutcome {
+        let (id, command) = unwrap_cmd(request);
+        let (prefix, payload) = command.split_once(':').unwrap_or((command, ""));
+        if prefix == "auth" {
+            return match &self.expected {
+                // No token configured: accept as a no-op so faces
+                // can present unconditionally.
+                None => GateOutcome::Reply(wrap_reply(id, "OK")),
+                Some(expected) if token_eq(payload, expected) => {
+                    self.authenticated = true;
+                    GateOutcome::Reply(wrap_reply(id, "OK"))
+                }
+                Some(_) => GateOutcome::ReplyAndClose(wrap_reply(
+                    id,
+                    "ERROR: authentication failed — token rejected, closing connection",
+                )),
+            };
+        }
+        if self.authenticated {
+            GateOutcome::Dispatch
+        } else {
+            GateOutcome::Reply(wrap_reply(
+                id,
+                "ERROR: authentication required — present auth:<token> before any other command",
+            ))
+        }
+    }
 }
 
 /// The Remote Server manages TCP, WebSocket, and UDS connections to the Brain.
@@ -97,15 +213,21 @@ fn remote_refusal(request: &str) -> Option<String> {
 pub struct RemoteServer {
     ipc: Arc<IpcHandler>,
     config: crate::config::RemoteConfig,
+    /// Resolved connection-auth token (tos.toml, else token file),
+    /// or None for mesh-only trust. Resolved once at startup;
+    /// changing it means restarting the Brain.
+    auth_token: Option<Arc<String>>,
     webrtc_sessions: Arc<tokio::sync::Mutex<std::collections::HashMap<uuid::Uuid, Arc<webrtc::peer_connection::RTCPeerConnection>>>>,
 }
 
 impl RemoteServer {
     /// Creates a new RemoteServer instance with the provided IPC handler.
     pub fn new(ipc: Arc<IpcHandler>, config: crate::config::RemoteConfig) -> Self {
+        let auth_token = config.resolved_auth_token().map(Arc::new);
         Self {
             ipc,
             config,
+            auth_token,
             webrtc_sessions: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
@@ -182,6 +304,18 @@ impl RemoteServer {
         } else {
             tracing::info!(
                 "[REMOTE_SERVER] Remote access OFF — network listeners are loopback-only"
+            );
+        }
+        if self.auth_token.is_some() {
+            tracing::info!(
+                "[REMOTE_SERVER] Connection auth ON — remote faces must present the configured token"
+            );
+        } else if self.config.remote_access {
+            tracing::warn!(
+                "[REMOTE_SERVER] WARNING: remote access is ON with no auth token configured — \
+                 anything that can reach this Brain can drive the terminal. \
+                 Set [remote] auth_token in tos.toml or create {} (mode 600).",
+                self.config.auth_token_file_path().display()
             );
         }
 
@@ -351,10 +485,27 @@ impl RemoteServer {
         let (reader, mut writer) = tokio::io::split(socket);
         let mut reader = BufReader::new(reader);
         let mut line = String::new();
+        let mut auth = ConnectionAuth::new(self.auth_token.clone());
 
         loop {
             line.clear();
-            let n = reader.read_line(&mut line).await?;
+            // Unauthenticated connections get a bounded window to
+            // present their token; after that the socket closes.
+            let read = reader.read_line(&mut line);
+            let n = if auth.is_authenticated() {
+                read.await?
+            } else {
+                match tokio::time::timeout_at(auth.deadline, read).await {
+                    Ok(n) => n?,
+                    Err(_) => {
+                        let _ = writer
+                            .write_all("ERROR: authentication timed out — closing connection\n".as_bytes())
+                            .await;
+                        let _ = writer.flush().await;
+                        return Ok(());
+                    }
+                }
+            };
             if n == 0 {
                 break;
             }
@@ -377,14 +528,24 @@ impl RemoteServer {
                     return Ok(());
                 }
 
-                let response = match remote_refusal(command) {
-                    Some(refusal) => refusal,
-                    None => self.ipc.handle_request(command),
+                let (response, close) = match auth.check(command) {
+                    GateOutcome::Dispatch => (
+                        match remote_refusal(command) {
+                            Some(refusal) => refusal,
+                            None => self.ipc.handle_request(command),
+                        },
+                        false,
+                    ),
+                    GateOutcome::Reply(reply) => (reply, false),
+                    GateOutcome::ReplyAndClose(reply) => (reply, true),
                 };
                 writer
                     .write_all(format!("{}\n", response).as_bytes())
                     .await?;
                 writer.flush().await?;
+                if close {
+                    return Ok(());
+                };
             }
         }
         Ok(())
@@ -399,15 +560,28 @@ impl RemoteServer {
         // session's display state and the snapshot it answers with
         // is the whole truth (Architecture §26.3).
 
+        // Connection auth: until the face presents the configured
+        // token, no stream command dispatches and no pushes go
+        // out. `authenticated` mirrors the gate for the push task;
+        // the send loop additionally filters push frames while
+        // unauthenticated, so broadcaster traffic (display_update)
+        // cannot leak ahead of auth either.
+        let mut auth = ConnectionAuth::new(self.auth_token.clone());
+        let authenticated = Arc::new(AtomicBool::new(auth.is_authenticated()));
+
         let push_ipc = self.ipc.clone();
         let push_tx = mpsc_tx.clone();
-        
+        let push_authenticated = authenticated.clone();
+
         let push_task = tokio::spawn(async move {
             let mut last_version = 0;
             let mut idle_ticks: u8 = 0;
             let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(1));
             loop {
                 interval.tick().await;
+                if !push_authenticated.load(Ordering::SeqCst) {
+                    continue;
+                }
                 let request = format!("get_state_delta:{}", last_version);
                 let response = push_ipc.handle_request(&request);
                 if response != "NO_CHANGE" && !response.starts_with("ERROR") {
@@ -443,18 +617,36 @@ impl RemoteServer {
                     };
                     if msg.is_text() {
                         if let Ok(command) = msg.to_text() {
-                            let response = if command.starts_with("webrtc_signalling:") {
-                                // WebRTC faces are parked, and the
-                                // signalling side-channel sits outside
-                                // the three streams.
-                                "ERROR: webrtc_signalling is not available over a remote connection (three-stream narrowing: terminal, chip state, prompt only)".to_string()
-                            } else if let Some(refusal) = remote_refusal(command) {
-                                refusal
-                            } else {
-                                self.ipc.handle_request(command)
+                            let (response, close) = match auth.check(command) {
+                                GateOutcome::Dispatch => {
+                                    let response = if command.starts_with("webrtc_signalling:") {
+                                        // WebRTC faces are parked, and the
+                                        // signalling side-channel sits outside
+                                        // the three streams.
+                                        "ERROR: webrtc_signalling is not available over a remote connection (three-stream narrowing: terminal, chip state, prompt only)".to_string()
+                                    } else if let Some(refusal) = remote_refusal(command) {
+                                        refusal
+                                    } else {
+                                        self.ipc.handle_request(command)
+                                    };
+                                    (response, false)
+                                }
+                                GateOutcome::Reply(reply) => (reply, false),
+                                GateOutcome::ReplyAndClose(reply) => (reply, true),
                             };
-                            
+                            authenticated.store(auth.is_authenticated(), Ordering::SeqCst);
+
                             if mpsc_tx.send(response).is_err() {
+                                break;
+                            }
+                            if close {
+                                // Let the refusal frame flush before
+                                // the socket drops.
+                                while let Ok(send_msg) = mpsc_rx.try_recv() {
+                                    if send_msg.starts_with("res:") {
+                                        let _ = ws_tx.send(tokio_tungstenite::tungstenite::Message::Text(send_msg)).await;
+                                    }
+                                }
                                 break;
                             }
                         }
@@ -463,9 +655,22 @@ impl RemoteServer {
                     }
                 }
                 Some(send_msg) = mpsc_rx.recv() => {
+                    // While unauthenticated, only direct replies
+                    // (the auth answer, refusals) leave; pushes —
+                    // state_delta, heartbeat, display frames — wait
+                    // for auth.
+                    if !auth.is_authenticated() && !send_msg.starts_with("res:") {
+                        continue;
+                    }
                     if ws_tx.send(tokio_tungstenite::tungstenite::Message::Text(send_msg)).await.is_err() {
                         break;
                     }
+                }
+                _ = tokio::time::sleep_until(auth.deadline), if !auth.is_authenticated() => {
+                    let _ = ws_tx.send(tokio_tungstenite::tungstenite::Message::Text(
+                        "ERROR: authentication timed out — closing connection".to_string(),
+                    )).await;
+                    break;
                 }
                 else => {
                     break;
@@ -733,5 +938,90 @@ mod tests {
     fn refusal_keeps_the_cmd_wrapper_id() {
         let refusal = remote_refusal("cmd:42:ai_submit:hello").unwrap();
         assert!(refusal.starts_with("res:42:ERROR: ai_submit is not available"));
+    }
+
+    fn gate(token: Option<&str>) -> ConnectionAuth {
+        ConnectionAuth::new(token.map(|t| Arc::new(t.to_string())))
+    }
+
+    #[test]
+    fn unauthenticated_commands_are_refused_until_auth() {
+        let mut auth = gate(Some("s3cret"));
+        assert!(!auth.is_authenticated());
+        match auth.check("cmd:1:get_state:") {
+            GateOutcome::Reply(reply) => {
+                assert!(reply.starts_with("res:1:ERROR: authentication required"), "{reply}");
+            }
+            _ => panic!("expected refusal reply"),
+        }
+        // Even a parked command gets the auth refusal, not dispatch.
+        match auth.check("cmd:2:ai_submit:hello") {
+            GateOutcome::Reply(reply) => assert!(reply.contains("authentication required")),
+            _ => panic!("expected refusal reply"),
+        }
+        match auth.check("cmd:3:auth:s3cret") {
+            GateOutcome::Reply(reply) => assert_eq!(reply, "res:3:OK"),
+            _ => panic!("expected OK"),
+        }
+        assert!(auth.is_authenticated());
+        assert!(matches!(auth.check("cmd:4:get_state:"), GateOutcome::Dispatch));
+    }
+
+    #[test]
+    fn wrong_token_is_refused_and_closes() {
+        let mut auth = gate(Some("s3cret"));
+        match auth.check("cmd:1:auth:wrong") {
+            GateOutcome::ReplyAndClose(reply) => {
+                assert!(reply.starts_with("res:1:ERROR: authentication failed"), "{reply}");
+            }
+            _ => panic!("expected reply-and-close"),
+        }
+        assert!(!auth.is_authenticated());
+    }
+
+    #[test]
+    fn no_token_configured_means_open_gate_and_auth_noop() {
+        let mut auth = gate(None);
+        assert!(auth.is_authenticated());
+        assert!(matches!(auth.check("cmd:1:get_state:"), GateOutcome::Dispatch));
+        // A face presenting a token to a tokenless Brain is fine.
+        match auth.check("cmd:2:auth:whatever") {
+            GateOutcome::Reply(reply) => assert_eq!(reply, "res:2:OK"),
+            _ => panic!("expected OK no-op"),
+        }
+    }
+
+    #[test]
+    fn plain_tcp_framing_authenticates_too() {
+        let mut auth = gate(Some("s3cret"));
+        match auth.check("get_state:") {
+            GateOutcome::Reply(reply) => {
+                assert!(reply.starts_with("ERROR: authentication required"), "{reply}");
+            }
+            _ => panic!("expected refusal reply"),
+        }
+        match auth.check("auth:s3cret") {
+            GateOutcome::Reply(reply) => assert_eq!(reply, "OK"),
+            _ => panic!("expected OK"),
+        }
+        assert!(matches!(auth.check("get_state:"), GateOutcome::Dispatch));
+    }
+
+    #[test]
+    fn token_may_contain_colons() {
+        let mut auth = gate(Some("a:b:c"));
+        match auth.check("cmd:1:auth:a:b:c") {
+            GateOutcome::Reply(reply) => assert_eq!(reply, "res:1:OK"),
+            _ => panic!("expected OK"),
+        }
+    }
+
+    #[test]
+    fn token_eq_rejects_prefix_and_length_tricks() {
+        assert!(token_eq("s3cret", "s3cret"));
+        assert!(!token_eq("s3cre", "s3cret"));
+        assert!(!token_eq("s3cretX", "s3cret"));
+        assert!(!token_eq("", "s3cret"));
+        assert!(!token_eq("s3cret", ""));
     }
 }

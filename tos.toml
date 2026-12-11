@@ -30,6 +30,17 @@ bind_address = "0.0.0.0"
 uds_path = "/tmp/tos.brain.sock"
 mdns_enabled = true
 remote_access = true
+# Connection auth token. When set (here, or in the token file
+# below), a remote face must present it before any command is
+# accepted. Empty + no token file = no connection auth: anything
+# that can reach the Brain can drive the terminal, so only run
+# that way inside a trusted mesh. Prefer the token file: the
+# local desktop face reads the same file and authenticates
+# automatically, no manual entry.
+auth_token = ""
+# Token file path. Empty = $XDG_CONFIG_HOME/tos/auth-token
+# (~/.config/tos/auth-token). The file is a credential: mode 600.
+auth_token_file = ""
 
 [session]
 sessions_dir = ""

@@ -25,7 +25,10 @@ use gtk4::{Application, ApplicationWindow};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use surfaces::{FaceCommand, Keyboard, LayerKind, Surface, SurfaceSpec};
 use webkit6::prelude::*;
-use webkit6::{CacheModel, NetworkSession, TLSErrorsPolicy, UserContentManager, WebContext};
+use webkit6::{
+    CacheModel, NetworkSession, TLSErrorsPolicy, UserContentInjectedFrames, UserContentManager,
+    UserScript, UserScriptInjectionTime, WebContext,
+};
 
 const APP_ID: &str = "net.kellydev.tos.face.ambient";
 const SCRIPT_HANDLER_NAME: &str = "tosFace";
@@ -219,9 +222,16 @@ fn build_ui(app: &Application, ui_base: &str, brain_url: Option<&str>) {
         ctx.set_cache_model(CacheModel::DocumentViewer);
     }
 
+    // Local auth token: read once from the token file the Brain
+    // also resolves from, and injected into each surface so the
+    // co-located face authenticates automatically. Absent file =
+    // no token presented (tokenless Brain), never an error.
+    let auth_token = surfaces::auth_token_path()
+        .and_then(|path| surfaces::read_auth_token(&path));
+
     for surface in Surface::all() {
         let spec = surfaces::spec(surface);
-        let window = make_surface_window(app, &spec, ui_base, brain_url);
+        let window = make_surface_window(app, &spec, ui_base, brain_url, auth_token.as_deref());
         if surface == Surface::Prompt {
             PROMPT_WINDOW.with(|slot| {
                 *slot.borrow_mut() = Some(window);
@@ -291,6 +301,7 @@ fn make_surface_window(
     spec: &SurfaceSpec,
     ui_base: &str,
     brain_url: Option<&str>,
+    auth_token: Option<&str>,
 ) -> ApplicationWindow {
     let window = ApplicationWindow::builder().application(app).build();
 
@@ -319,6 +330,18 @@ fn make_surface_window(
     }
 
     let ucm = UserContentManager::new();
+    if let Some(token) = auth_token {
+        // Document-start injection, before any face code runs:
+        // the store reads window.__tosAuthToken at connect time.
+        let script = UserScript::new(
+            &surfaces::auth_token_injection_script(token),
+            UserContentInjectedFrames::TopFrame,
+            UserScriptInjectionTime::Start,
+            &[],
+            &[],
+        );
+        ucm.add_script(&script);
+    }
     ucm.register_script_message_handler(SCRIPT_HANDLER_NAME, None);
     ucm.connect_script_message_received(Some(SCRIPT_HANDLER_NAME), |_ucm, val| {
         let text = val.to_str();

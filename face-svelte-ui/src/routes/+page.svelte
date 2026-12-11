@@ -3,6 +3,7 @@
 	import { slide, scale, fade } from 'svelte/transition';
 	import {
 		connect, disconnect, getTosState, getConnectionState,
+		getAuthError, needsConnectionSetup,
 		submitCommand, sendCommand,
 		splitCreate, splitClose, splitFocusDirection, splitEqualize,
 		getPrediction, clearPrediction, predictCommand
@@ -47,6 +48,7 @@
 	// Overlays
 	import SystemOutput from '$lib/components/SystemOutput.svelte';
 	import DisconnectOverlay from '$lib/components/DisconnectOverlay.svelte';
+	import ConnectionSetup from '$lib/components/ConnectionSetup.svelte';
 	import SettingsModal from '$lib/components/SettingsModal.svelte';
 	import PortalModal from '$lib/components/PortalModal.svelte';
 	import ConfirmationOverlay from '$lib/components/ConfirmationOverlay.svelte';
@@ -55,6 +57,12 @@ import PlacementExecutor from '$lib/components/PlacementExecutor.svelte';
 
 	const tosState = $derived(getTosState());
 	const connState = $derived(getConnectionState());
+	// Unconfigured or auth-refused: the prompt surface (the one
+	// with the keyboard) presents connection setup instead of a
+	// dead prompt.
+	const showConnectionSetup = $derived(
+		needsConnectionSetup() || getAuthError() !== null
+	);
 	const mode = $derived.by(() => {
 		const m = getCurrentMode();
 		console.log(`[Page] Reactive mode update: ${m}`);
@@ -370,9 +378,15 @@ import PlacementExecutor from '$lib/components/PlacementExecutor.svelte';
 			}
 		}}
 	>
-		<PromptInputBar />
-		<CommandHub />
-		<PlacementChoice />
+		{#if showConnectionSetup}
+			<div class="connection-setup-card glass-panel">
+				<ConnectionSetup />
+			</div>
+		{:else}
+			<PromptInputBar />
+			<CommandHub />
+			<PlacementChoice />
+		{/if}
 	</div>
 {:else}
 <div class="lcars-container">
@@ -648,6 +662,15 @@ import PlacementExecutor from '$lib/components/PlacementExecutor.svelte';
 		align-items: stretch;
 		justify-content: flex-start;
 		padding-top: 0;
+	}
+	/* First-run / auth-refused connection setup, centered on the
+	   prompt surface in place of the prompt bar. */
+	.connection-setup-card {
+		margin: auto;
+		width: 100%;
+		max-width: 24rem;
+		padding: var(--space-xl);
+		box-sizing: border-box;
 	}
 
 	/* Heuristic Chips */

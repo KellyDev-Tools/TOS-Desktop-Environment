@@ -133,6 +133,20 @@ pub struct RemoteConfig {
     /// Allow connections from non-localhost.
     #[serde(default)]
     pub remote_access: bool,
+    /// Shared secret a remote face must present (`auth:<token>`)
+    /// before any stream command is accepted. Empty means "not
+    /// configured here" — resolution then falls back to the token
+    /// file, and only if that is absent too does the Brain run
+    /// without connection auth (mesh-only trust, loudly warned).
+    #[serde(default)]
+    pub auth_token: String,
+    /// Token file path. Empty = the default,
+    /// `$XDG_CONFIG_HOME/tos/auth-token` (`~/.config/tos/auth-token`).
+    /// A co-located face reads the same file and authenticates
+    /// automatically, so the local desktop never needs manual
+    /// token entry.
+    #[serde(default)]
+    pub auth_token_file: String,
 }
 
 impl Default for RemoteConfig {
@@ -144,7 +158,67 @@ impl Default for RemoteConfig {
             uds_path: "/tmp/brain.sock".to_string(),
             mdns_enabled: true,
             remote_access: false,
+            auth_token: String::new(),
+            auth_token_file: String::new(),
         }
+    }
+}
+
+/// The default token file: `$XDG_CONFIG_HOME/tos/auth-token`,
+/// falling back to `~/.config/tos/auth-token` (via `dirs`).
+pub fn default_auth_token_file() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("~/.config"))
+        .join("tos")
+        .join("auth-token")
+}
+
+/// Resolve the effective remote auth token, in order:
+/// `auth_token` from tos.toml, else the token file's contents,
+/// else None (no connection auth — mesh-only trust).
+///
+/// The token file is a credential: it should be mode 0600. A
+/// group/world-readable file still works (refusing would lock the
+/// owner out of their own Brain over a permissions slip) but is
+/// warned about loudly. The token value is never logged.
+pub fn resolve_auth_token(configured: &str, token_file: &std::path::Path) -> Option<String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        return Some(configured.to_string());
+    }
+    let contents = std::fs::read_to_string(token_file).ok()?;
+    let token = contents.trim();
+    if token.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(token_file) {
+            if meta.permissions().mode() & 0o077 != 0 {
+                tracing::warn!(
+                    "[REMOTE] Auth token file {} is group/world-readable; chmod 600 it — it is a credential",
+                    token_file.display()
+                );
+            }
+        }
+    }
+    Some(token.to_string())
+}
+
+impl RemoteConfig {
+    /// Path of the token file this config resolves against.
+    pub fn auth_token_file_path(&self) -> PathBuf {
+        if self.auth_token_file.trim().is_empty() {
+            default_auth_token_file()
+        } else {
+            PathBuf::from(self.auth_token_file.trim())
+        }
+    }
+
+    /// The effective auth token for remote connections, if any.
+    pub fn resolved_auth_token(&self) -> Option<String> {
+        resolve_auth_token(&self.auth_token, &self.auth_token_file_path())
     }
 }
 
@@ -619,6 +693,47 @@ debounce_ms = 1000
         assert_eq!(
             settings.resolved_settings_path(&platform),
             PathBuf::from("/etc/tos/settings.json")
+        );
+    }
+
+    #[test]
+    fn auth_token_resolution_order_toml_then_file_then_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("auth-token");
+        std::fs::write(&file, "file-token\n").unwrap();
+
+        // tos.toml wins over the file.
+        assert_eq!(
+            resolve_auth_token("toml-token", &file).as_deref(),
+            Some("toml-token")
+        );
+        // Empty/whitespace config falls back to the file (trimmed).
+        assert_eq!(resolve_auth_token("", &file).as_deref(), Some("file-token"));
+        assert_eq!(
+            resolve_auth_token("  ", &file).as_deref(),
+            Some("file-token")
+        );
+        // No config and no file: no token (mesh-only trust).
+        assert_eq!(
+            resolve_auth_token("", &dir.path().join("missing")),
+            None
+        );
+        // An empty file is not a token.
+        std::fs::write(&file, "  \n").unwrap();
+        assert_eq!(resolve_auth_token("", &file), None);
+    }
+
+    #[test]
+    fn auth_token_file_path_defaults_under_config_dir() {
+        let cfg = RemoteConfig::default();
+        assert!(cfg.auth_token_file_path().ends_with("tos/auth-token"));
+        let cfg = RemoteConfig {
+            auth_token_file: "/run/secrets/tos-token".to_string(),
+            ..RemoteConfig::default()
+        };
+        assert_eq!(
+            cfg.auth_token_file_path(),
+            PathBuf::from("/run/secrets/tos-token")
         );
     }
 

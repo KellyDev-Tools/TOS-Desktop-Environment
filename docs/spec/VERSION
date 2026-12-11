@@ -3,8 +3,8 @@
 # document's header mirrors its entry here. A document's version
 # moves only when that document changes; "overall" is the latest
 # revision level any document has reached.
-overall: 0.1.6
-architecture.md: 0.1.6
+overall: 0.1.7
+architecture.md: 0.1.7
 developer-reference.md: 0.1.3
 ecosystem.md: 0.1.2
 features.md: 0.1.2

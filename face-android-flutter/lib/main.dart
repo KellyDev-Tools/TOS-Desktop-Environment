@@ -1,17 +1,43 @@
-import 'package:flutter/material.dart';
-import 'dart:ui';
-import 'src/rust/api.dart';
-import 'src/rust/frb_generated.dart';
+/// TOS Android face: a terminal and a chip system.
+///
+/// A thin face (Architecture §26.3): it paints the Brain's grid,
+/// sends raw key/text input uninterpreted, and overlays the
+/// accelerator chips (§7.7) fed by Brain-held context. No prompt
+/// overlay, no placement UI, no parked satellite features — the
+/// terminal stays a completely normal terminal, and the chips
+/// accelerate typing into it.
+library;
+
+import 'dart:async';
+
+import 'package:flutter/material.dart' hide ConnectionState;
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'src/brain_client.dart';
+import 'src/chips.dart';
+import 'src/grid_painter.dart';
+import 'src/terminal_input.dart';
 import 'src/theme.dart';
 
-Future<void> main() async {
-  // Initialize Rust library
-  await RustLib.init();
+const _hostPrefsKey = 'tos_remote_host';
+const _tokenPrefsKey = 'tos_auth_token';
+
+void main() {
   runApp(const TOSFaceApp());
 }
 
 class TOSFaceApp extends StatelessWidget {
-  const TOSFaceApp({super.key});
+  const TOSFaceApp({super.key, this.client, this.initialHost, this.initialToken});
+
+  /// Injectable for tests; normally the screen owns its client.
+  final BrainClient? client;
+
+  /// Injectable for tests; normally read from preferences.
+  final String? initialHost;
+
+  /// Injectable for tests; normally read from preferences.
+  final String? initialToken;
 
   @override
   Widget build(BuildContext context) {
@@ -19,495 +45,542 @@ class TOSFaceApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'TOS Face',
       theme: TOSTheme.darkTheme,
-      home: const TOSHomeScreen(),
+      home: FaceScreen(
+          client: client, initialHost: initialHost, initialToken: initialToken),
     );
   }
 }
 
-class TOSHomeScreen extends StatefulWidget {
-  const TOSHomeScreen({super.key});
+class FaceScreen extends StatefulWidget {
+  const FaceScreen({super.key, this.client, this.initialHost, this.initialToken});
+
+  final BrainClient? client;
+  final String? initialHost;
+  final String? initialToken;
 
   @override
-  State<TOSHomeScreen> createState() => _TOSHomeScreenState();
+  State<FaceScreen> createState() => _FaceScreenState();
 }
 
-class _TOSHomeScreenState extends State<TOSHomeScreen> with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _fadeAnimation;
-  String _status = "INITIALIZING CORE...";
-  TosState? _tosState;
-  List<String> _logs = [];
-  bool _isBezelExpanded = false;
+class _FaceScreenState extends State<FaceScreen> with WidgetsBindingObserver {
+  late final BrainClient _client;
+  late final bool _ownsClient;
+  StreamSubscription<void>? _changes;
+
+  final _hostController = TextEditingController();
+  final _tokenController = TextEditingController();
+  final _inputController = TextEditingController(text: inputSentinel);
+  final _inputFocus = FocusNode();
+  final _keyGate = KeyArrivalGate();
+  bool _editingHost = false;
+  bool _hostLoaded = false;
+  String? _refusal;
+
+  Size _cell = const Size(8, 17);
+  int _lastRows = 0;
+  int _lastCols = 0;
+  Timer? _resizeTimer;
+  double _scrollAcc = 0;
+  Timer? _scrollTimer;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
-      duration: const Duration(seconds: 2),
-      vsync: this,
-    )..forward();
-
-    _fadeAnimation = CurvedAnimation(
-      parent: _controller,
-      curve: Curves.easeIn,
-    );
-    
-    _initTOS();
-  }
-
-  Future<void> _initTOS() async {
-    try {
-      final status = await getTosStatus();
-      final initialState = await getInitialState();
-      final logs = await getSystemLogs(state: initialState);
-      
-      setState(() {
-        _status = status;
-        _tosState = initialState;
-        _logs = logs;
-      });
-
-      // Periodic log refresh simulation or actual poll
-      _pollLogs();
-    } catch (e) {
-      setState(() {
-        _status = "ERROR: LINK FAILURE\n$e";
-      });
-    }
-  }
-
-  void _pollLogs() async {
-    while (mounted) {
-      await Future.delayed(const Duration(seconds: 3));
-      if (_tosState != null) {
-        final logs = await getSystemLogs(state: _tosState!);
-        if (logs.length != _logs.length) {
-          setState(() {
-            _logs = logs;
-          });
-        }
-      }
-    }
-  }
-
-  void _onExpandBezel() async {
-    setState(() {
-      _isBezelExpanded = !_isBezelExpanded;
+    _ownsClient = widget.client == null;
+    _client = widget.client ?? BrainClient();
+    _cell = measureCell();
+    WidgetsBinding.instance.addObserver(this);
+    _changes = _client.changes.listen((_) {
+      if (!mounted) return;
+      if (_client.state == ConnectionState.connected) _refusal = null;
+      // An auth refusal lands the user back on the connection
+      // setup, where the token can be fixed — not on a dead
+      // DISCONNECTED terminal.
+      if (_client.authError != null) _editingHost = true;
+      setState(() {});
     });
-    if (_tosState != null) {
-      await handleSemanticEvent(state: _tosState!, event: const AndroidSemanticEvent.toggleBezel());
-    }
+    _inputController.addListener(_onInputChanged);
+    _loadHost();
   }
 
-  Future<void> _changeLevel(int level) async {
-    if (_tosState != null) {
-      await handleSemanticEvent(state: _tosState!, event: AndroidSemanticEvent.setHierarchy(level));
-      final logs = await getSystemLogs(state: _tosState!);
-      setState(() {
-        _logs = logs;
-      });
-    }
+  Future<void> _loadHost() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = widget.initialHost ?? prefs.getString(_hostPrefsKey);
+    final savedToken = widget.initialToken ?? prefs.getString(_tokenPrefsKey);
+    if (!mounted) return;
+    setState(() {
+      _hostLoaded = true;
+      if (savedToken != null && savedToken.isNotEmpty) {
+        _tokenController.text = savedToken;
+      }
+      if (saved != null && saved.isNotEmpty) {
+        _hostController.text = saved;
+        final url = normalizeBrainUrl(saved);
+        if (url != null) {
+          unawaited(_client.connect(url, token: _tokenController.text));
+        }
+      } else {
+        // Unconfigured first run: land on connection setup.
+        _editingHost = true;
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Wake trigger: a resumed face retries immediately instead
+    // of waiting out a backoff or a half-open socket.
+    if (state == AppLifecycleState.resumed) _client.wake();
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _changes?.cancel();
+    _resizeTimer?.cancel();
+    _scrollTimer?.cancel();
+    _hostController.dispose();
+    _tokenController.dispose();
+    _inputController.dispose();
+    _inputFocus.dispose();
+    if (_ownsClient) unawaited(_client.dispose());
     super.dispose();
   }
 
+  // --- Actions, all loud on refusal ---
+
+  Future<void> _guard(Future<bool> action, String what) async {
+    final ok = await action;
+    if (!mounted) return;
+    setState(() {
+      _refusal = ok ? null : 'Not sent — Brain unreachable: $what';
+    });
+  }
+
+  Future<void> _connectFromField() async {
+    final text = _hostController.text.trim();
+    final url = normalizeBrainUrl(text);
+    if (url == null) {
+      setState(() => _refusal = 'Enter a Brain host (tailnet name or IP)');
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_hostPrefsKey, text);
+    await prefs.setString(_tokenPrefsKey, _tokenController.text.trim());
+    if (!mounted) return;
+    setState(() {
+      _editingHost = false;
+      _refusal = null;
+    });
+    await _client.connect(url, token: _tokenController.text);
+  }
+
+  void _onInputChanged() {
+    final value = _inputController.text;
+    if (value == inputSentinel) return;
+    final captured = diffSentinelInput(value);
+    _inputController.value = const TextEditingValue(
+      text: inputSentinel,
+      selection: TextSelection.collapsed(offset: 1),
+    );
+    for (final input in captured) {
+      if (input.text != null) {
+        unawaited(_guard(_client.sendText(input.text!), input.text!));
+      } else if (input.key != null) {
+        // Enter/Backspace may also arrive as key events; the
+        // gate suppresses whichever copy comes second.
+        if (!_keyGate.admit(input.key!.key, DateTime.now())) continue;
+        unawaited(_guard(_client.sendKey(input.key!), input.key!.key));
+      }
+    }
+  }
+
+  KeyEventResult _onHardwareKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final ctrl = keyboard.isControlPressed;
+    final alt = keyboard.isAltPressed;
+    final shift = keyboard.isShiftPressed;
+    if (keyboard.isMetaPressed) return KeyEventResult.ignored;
+
+    final label = event.logicalKey.keyLabel;
+    final named = namedKeyNames[label];
+    final fKey = RegExp(r'^F([1-9]|1[0-2])$').hasMatch(label) ? label : null;
+    if (named != null || fKey != null) {
+      // Plain Enter/Backspace may also arrive through the field
+      // diff, or only here (soft keyboards differ); the gate
+      // suppresses whichever copy comes second.
+      if (!ctrl &&
+          !alt &&
+          (named == 'Enter' || named == 'Backspace') &&
+          !_keyGate.admit(named!, DateTime.now())) {
+        return KeyEventResult.handled;
+      }
+      final key = named ?? fKey!;
+      unawaited(_guard(
+        _client.sendKey(TerminalKeyEvent(
+            key: key, code: key, ctrl: ctrl, alt: alt, shift: shift)),
+        key,
+      ));
+      return KeyEventResult.handled;
+    }
+    if ((ctrl || alt) && label.length == 1) {
+      final key = label.toLowerCase();
+      unawaited(_guard(
+        _client.sendKey(TerminalKeyEvent(
+            key: key,
+            code: 'Key${label.toUpperCase()}',
+            ctrl: ctrl,
+            alt: alt,
+            shift: shift)),
+        '${ctrl ? '^' : 'Alt+'}$label',
+      ));
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _queueScroll(double deltaPx) {
+    _scrollAcc += deltaPx;
+    if (_scrollTimer != null) return;
+    _scrollTimer = Timer(const Duration(milliseconds: 40), () {
+      _scrollTimer = null;
+      // Dragging down pulls older lines into view.
+      final lines = (_scrollAcc / _cell.height).truncate();
+      _scrollAcc = 0;
+      if (lines != 0) unawaited(_client.scroll(lines));
+    });
+  }
+
+  void _maybeResize(Size size) {
+    final cols = (size.width / _cell.width).floor().clamp(2, 1000);
+    final rows = (size.height / _cell.height).floor().clamp(2, 1000);
+    if (rows == _lastRows && cols == _lastCols) return;
+    _lastRows = rows;
+    _lastCols = cols;
+    _resizeTimer?.cancel();
+    _resizeTimer = Timer(const Duration(milliseconds: 100), () {
+      if (_client.state == ConnectionState.connected) {
+        unawaited(_client.resize(rows, cols));
+      }
+    });
+  }
+
+  // --- Layout ---
+
   @override
   Widget build(BuildContext context) {
+    final scope = _client.scope;
     return Scaffold(
-      body: Stack(
-        children: [
-          // Background Gradient
-          Positioned.fill(
-            child: Container(
-              decoration: const BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment(0, -0.5),
-                  radius: 1.5,
-                  colors: [
-                    Color(0xFF1A1A2E),
-                    TOSTheme.background,
-                  ],
-                ),
-              ),
-            ),
-          ),
-          
-          // Abstract Glows
-          Positioned(
-            top: -100,
-            left: -100,
-            child: Container(
-              width: 400,
-              height: 400,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: TOSTheme.primary.withOpacity(0.05),
-              ),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 100, sigmaY: 100),
-                child: Container(),
-              ),
-            ),
-          ),
-          
-          // Main UI
-          SafeArea(
-            child: Center(
-              child: FadeTransition(
-                opacity: _fadeAnimation,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    // TOS Logo Concept with pulse effect
-                    _buildAnimatedLogo(),
-                    const SizedBox(height: 40),
-                    
-                    // Glassmorphic Status Box
-                    _buildGlassBox(
-                      title: "CORE STATUS",
-                      content: _status,
-                      width: 340,
-                    ),
-                    
-                    const SizedBox(height: 20),
-                    
-                    // System Logs Box
-                    _buildGlassBox(
-                      title: "SYSTEM LOG",
-                      content: _logs.isEmpty ? "NO LOG ENTRIES" : _logs.reversed.take(5).join("\n"),
-                      width: 340,
-                      height: 140,
-                      isMonospace: true,
-                    ),
-                    
-                    const SizedBox(height: 40),
-                    
-                    // Level Control Bar
-                    _buildLevelBar(),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          // Tactical Side Bezel
-          _buildTacticalBezel(),
-
-          // Bezel Control Button
-          _buildBezelToggle(),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAnimatedLogo() {
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        boxShadow: [
-          BoxShadow(
-            color: TOSTheme.primary.withOpacity(0.2),
-            blurRadius: 20,
-            spreadRadius: 5,
-          ),
-        ],
-        gradient: const LinearGradient(
-          colors: [TOSTheme.primary, TOSTheme.warning],
-        ),
-      ),
-      child: CircleAvatar(
-        radius: 45,
-        backgroundColor: TOSTheme.background,
-        child: const Text(
-          "T",
-          style: TextStyle(
-            fontSize: 48,
-            fontFamily: 'Outfit',
-            fontWeight: FontWeight.w900,
-            color: TOSTheme.primary,
-            letterSpacing: -2,
-          ),
+      body: SafeArea(
+        child: Column(
+          children: [
+            _statusBar(scope),
+            if (_editingHost) _connectPanel(),
+            if (_client.authError != null || _refusal != null)
+              _refusalBanner(_client.authError ?? _refusal!),
+            Expanded(child: _terminal()),
+            _chipsPanel(),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildGlassBox({
-    required String title,
-    required String content,
-    double width = 320,
-    double? height,
-    bool isMonospace = false,
-  }) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(TOSTheme.radiusLg),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: TOSTheme.glassBlur, sigmaY: TOSTheme.glassBlur),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 500),
-          width: width,
-          height: height,
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: TOSTheme.glassBg,
-            borderRadius: BorderRadius.circular(TOSTheme.radiusLg),
-            border: Border.all(
-              color: TOSTheme.glassBorder,
-              width: 1,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.3),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 4,
-                    height: 12,
-                    color: TOSTheme.primary,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w900,
-                      color: TOSTheme.primary.withOpacity(0.7),
-                      letterSpacing: 2,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                content,
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 1.5,
-                  fontFamily: isMonospace ? 'Courier' : null,
-                  color: TOSTheme.text.withOpacity(0.9),
-                ),
-                maxLines: height != null ? 5 : null,
-                overflow: height != null ? TextOverflow.ellipsis : null,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLevelBar() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        color: TOSTheme.surface.withOpacity(0.5),
-        borderRadius: BorderRadius.circular(TOSTheme.radiusPill),
-        border: Border.all(color: TOSTheme.border),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [1, 2, 3, 4].map((l) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: InkWell(
-              onTap: () => _changeLevel(l),
-              borderRadius: BorderRadius.circular(20),
-              child: Container(
-                width: 40,
-                height: 40,
-                alignment: Alignment.center,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.transparent,
-                ),
-                child: Text(
-                  "L$l",
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: TOSTheme.textDim,
-                  ),
-                ),
-              ),
-            ),
-          );
-        }).toList(),
-      ),
-    );
-  }
-
-  Widget _buildTacticalBezel() {
-    return AnimatedPositioned(
-      duration: const Duration(milliseconds: 400),
-      curve: Curves.easeOutCubic,
-      right: _isBezelExpanded ? 0 : -300,
-      top: 60,
-      bottom: 60,
-      child: GestureDetector(
-        onHorizontalDragEnd: (details) {
-          if (details.primaryVelocity! > 0) {
-            setState(() => _isBezelExpanded = false);
-          }
-        },
-        child: ClipRRect(
-          borderRadius: const BorderRadius.horizontal(left: Radius.circular(TOSTheme.radiusElbow)),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 25, sigmaY: 25),
-            child: Container(
-              width: 320,
-              decoration: BoxDecoration(
-                color: TOSTheme.surfaceOverlay,
-                borderRadius: const BorderRadius.horizontal(left: Radius.circular(TOSTheme.radiusElbow)),
-                border: Border.all(
-                  color: TOSTheme.primary.withOpacity(0.2),
-                  width: 1.5,
-                ),
-              ),
-              child: Column(
-                children: [
-                  const SizedBox(height: 40),
-                  const Text(
-                    "TACTICAL OVERVIEW",
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 4,
-                      color: TOSTheme.primary,
-                    ),
-                  ),
-                  const SizedBox(height: 30),
-                  Expanded(
-                    child: ListView(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      children: [
-                        _buildSectorTile("GLOBAL-ALPHA", true),
-                        _buildSectorTile("LOCAL-BETA", false),
-                        _buildSectorTile("SECURE-GATE", false),
-                        const SizedBox(height: 20),
-                        const Text(
-                          "ACTIVE MODULES",
-                          style: TextStyle(fontSize: 10, color: TOSTheme.textMuted, letterSpacing: 2),
-                        ),
-                        const SizedBox(height: 10),
-                        _buildModuleItem("AI-CORE", "ACTIVE"),
-                        _buildModuleItem("NET-STACK", "IDLE"),
-                        _buildModuleItem("SANDBOX", "LOCKED"),
-                      ],
-                    ),
-                  ),
-                  _buildBezelFooter(),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildBezelToggle() {
-    return Positioned(
-      right: 20,
-      top: 20,
-      child: InkWell(
-        onTap: _onExpandBezel,
-        borderRadius: BorderRadius.circular(25),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          width: 50,
-          height: 50,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: _isBezelExpanded ? TOSTheme.primary : TOSTheme.surface.withOpacity(0.5),
-            boxShadow: [
-              if (_isBezelExpanded)
-                BoxShadow(color: TOSTheme.primary.withOpacity(0.3), blurRadius: 15),
-            ],
-          ),
-          child: Icon(
-            _isBezelExpanded ? Icons.close : Icons.radar,
-            color: _isBezelExpanded ? Colors.black : TOSTheme.primary,
-            size: 20,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSectorTile(String name, bool active) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: active ? TOSTheme.primary.withOpacity(0.05) : Colors.transparent,
-        borderRadius: BorderRadius.circular(TOSTheme.radiusLg),
-        border: Border.all(
-          color: active ? TOSTheme.primary.withOpacity(0.3) : TOSTheme.border,
-        ),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              name,
-              style: TextStyle(
-                color: active ? TOSTheme.text : TOSTheme.textMuted,
-                fontWeight: active ? FontWeight.bold : FontWeight.normal,
-                fontSize: 14,
-              ),
-            ),
-          ),
-          if (active)
-            const Icon(Icons.circle, color: TOSTheme.primary, size: 8),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildModuleItem(String name, String status) {
+  Widget _statusBar(ConnectionScope scope) {
+    final connected = _client.state == ConnectionState.connected;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
       child: Row(
         children: [
-          Text(name, style: const TextStyle(color: TOSTheme.textDim, fontSize: 12)),
-          const Spacer(),
-          Text(
-            status,
-            style: TextStyle(
-              color: status == "ACTIVE" ? TOSTheme.success : TOSTheme.textMuted,
-              fontSize: 10,
-              fontWeight: FontWeight.bold,
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color:
+                  connected ? const Color(0xFF69F0AE) : const Color(0xFFFF5252),
             ),
+          ),
+          const SizedBox(width: 8),
+          Text(_client.chipState.sectorName ?? 'TOS'),
+          const SizedBox(width: 8),
+          Text(
+            scope.label,
+            key: const Key('connection-state-badge'),
+            style: TextStyle(
+              fontSize: 10,
+              letterSpacing: 0.8,
+              color: TOSTheme.text.withValues(alpha: 0.75),
+            ),
+          ),
+          const Spacer(),
+          if (_client.url != null)
+            Text(_client.url!.host,
+                style: TextStyle(
+                    fontSize: 11, color: TOSTheme.text.withValues(alpha: 0.6))),
+          IconButton(
+            icon: const Icon(Icons.settings),
+            tooltip: 'Brain host',
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            onPressed: () => setState(() => _editingHost = !_editingHost),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildBezelFooter() {
-    return Container(
-      padding: const EdgeInsets.all(24),
-      child: Row(
+  Widget _connectPanel() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Icon(Icons.shield_outlined, color: TOSTheme.textMuted, size: 16),
-          const SizedBox(width: 8),
-          const Text("SECURE_LINK", style: TextStyle(color: TOSTheme.textMuted, fontSize: 10)),
-          const Spacer(),
-          Text("v1.0-BETA", style: TextStyle(color: TOSTheme.primary.withOpacity(0.5), fontSize: 10)),
+          TextField(
+            controller: _hostController,
+            key: const Key('brain-host-field'),
+            decoration: const InputDecoration(
+              labelText: 'Brain host',
+              hintText: 'tailnet name or IP (port 7001 assumed)',
+              border: OutlineInputBorder(),
+            ),
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            enableSuggestions: false,
+            onSubmitted: (_) => _connectFromField(),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _tokenController,
+            key: const Key('brain-token-field'),
+            decoration: const InputDecoration(
+              labelText: 'Auth token',
+              hintText: 'only if the Brain requires one',
+              border: OutlineInputBorder(),
+            ),
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            onSubmitted: (_) => _connectFromField(),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton(
+                  key: const Key('brain-connect-button'),
+                  style:
+                      FilledButton.styleFrom(minimumSize: const Size(44, 44)),
+                  onPressed: _hostLoaded ? _connectFromField : null,
+                  child: const Text('Connect'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                style:
+                    OutlinedButton.styleFrom(minimumSize: const Size(44, 44)),
+                onPressed: () async {
+                  await _client.disconnect();
+                  if (mounted) setState(() {});
+                },
+                child: const Text('Disconnect'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _refusalBanner(String message) {
+    return Container(
+      key: const Key('loud-refusal-banner'),
+      width: double.infinity,
+      color: const Color(0xFF5C1A1A),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Text(message, style: const TextStyle(color: Color(0xFFFFCDD2))),
+    );
+  }
+
+  Widget _terminal() {
+    final snap = _client.snapshot;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _maybeResize(constraints.biggest);
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                key: const Key('terminal-pane'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _inputFocus.requestFocus(),
+                onVerticalDragUpdate: (details) =>
+                    _queueScroll(details.delta.dy),
+                child: CustomPaint(
+                  painter: GridPainter(snapshot: snap, cell: _cell),
+                ),
+              ),
+            ),
+            // Soft-keyboard path: committed text is forwarded as
+            // text events; the field itself holds only a sentinel.
+            Positioned(
+              left: 0,
+              bottom: 0,
+              width: 40,
+              height: 24,
+              child: Opacity(
+                opacity: 0.01,
+                child: Focus(
+                  onKeyEvent: _onHardwareKey,
+                  child: TextField(
+                    controller: _inputController,
+                    focusNode: _inputFocus,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    keyboardType: TextInputType.multiline,
+                    textInputAction: TextInputAction.newline,
+                    decoration: const InputDecoration(
+                        border: InputBorder.none, isDense: true),
+                  ),
+                ),
+              ),
+            ),
+            if (snap != null && snap.displayOffset > 0)
+              Positioned(
+                right: 12,
+                bottom: 12,
+                child: FilledButton.tonal(
+                  key: const Key('grid-scrollback-pill'),
+                  style:
+                      FilledButton.styleFrom(minimumSize: const Size(44, 44)),
+                  onPressed: () =>
+                      unawaited(_client.scroll(-snap.displayOffset)),
+                  child: Text('↑ ${snap.displayOffset} · LIVE ↵'),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _chip(String label, VoidCallback onTap,
+      {Key? key, bool accent = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: OutlinedButton(
+        key: key,
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(44, 44),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          foregroundColor: accent ? const Color(0xFF00E5FF) : TOSTheme.text,
+          side: BorderSide(
+            color: accent ? const Color(0xFF00E5FF) : const Color(0x5900E5FF),
+          ),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+        ),
+        onPressed: onTap,
+        child: Text(label),
+      ),
+    );
+  }
+
+  Widget _chipsPanel() {
+    final chips = _client.chipState;
+    final connected = _client.state == ConnectionState.connected;
+    final entries = visibleChipEntries(
+      chips.entries,
+      showHidden: chips.showHidden,
+      filter: chips.chipFilter,
+    );
+    return Container(
+      key: const Key('accel-chips'),
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            height: 52,
+            child: !connected
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      _client.state == ConnectionState.connecting
+                          ? 'CONNECTING…'
+                          : 'DISCONNECTED',
+                      style: TextStyle(
+                          letterSpacing: 0.8,
+                          color: TOSTheme.text.withValues(alpha: 0.7)),
+                    ),
+                  )
+                : ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      for (final crumb in breadcrumbs(chips.cwd))
+                        _chip(
+                          crumb.label,
+                          () {
+                            final tap = crumbTapText(crumb.path);
+                            unawaited(_guard(
+                                _client.sendText(tap.text, submit: tap.submit),
+                                tap.text));
+                          },
+                          key: const Key('accel-crumb'),
+                        ),
+                      if (chips.chipFilter != null)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: Center(
+                            child: Text('⌕ ${chips.chipFilter}',
+                                key: const Key('accel-filter'),
+                                style:
+                                    const TextStyle(color: Color(0xFF00E5FF))),
+                          ),
+                        ),
+                      for (final entry in entries)
+                        _chip(
+                          '${entry.isDir ? '📁' : '📄'} ${entry.name}',
+                          () {
+                            final tap = chipTapText(entry);
+                            unawaited(_guard(
+                                _client.sendText(tap.text, submit: tap.submit),
+                                tap.text));
+                          },
+                          key: Key(entry.isDir
+                              ? 'accel-chip-dir'
+                              : 'accel-chip-file'),
+                          accent: entry.isDir,
+                        ),
+                      if (chips.chipFilter != null && entries.isEmpty)
+                        const Center(child: Text('no matches')),
+                    ],
+                  ),
+          ),
+          if (connected && chips.hasListing) ...[
+            const SizedBox(height: 6),
+            Row(
+              key: const Key('accel-controls-row'),
+              children: [
+                for (final key in touchKeys)
+                  _chip(
+                    key.label,
+                    () => unawaited(_guard(_client.sendKey(key.ev), key.label)),
+                    key: Key('accel-key-${key.id}'),
+                  ),
+                const Spacer(),
+                _chip(
+                  '.*',
+                  () => unawaited(
+                      _guard(_client.setShowHidden(!chips.showHidden), '.*')),
+                  key: const Key('accel-toggle-hidden'),
+                  accent: chips.showHidden,
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

@@ -1,10 +1,15 @@
 name: Android Face (Flutter)
 
 # The Android Flutter face (face-android-flutter): analyze, test,
-# and build the debug APK, uploaded as a downloadable artifact.
-# Path-filtered so it only runs when the face (or this workflow)
-# changes — the blocking Rust and gated Playwright jobs in ci.yml
-# are unaffected. workflow_dispatch runs it on demand.
+# and build the APK, uploaded as a downloadable artifact. When the
+# signing secrets are present the APK is a release build signed
+# with the permanent keystore (stable developer identity, updates
+# install over the top); without them — e.g. fork pull requests,
+# which get no secrets — it falls back to the debug APK so the job
+# still proves the build. Path-filtered so it only runs when the
+# face (or this workflow) changes — the blocking Rust and gated
+# Playwright jobs in ci.yml are unaffected. workflow_dispatch runs
+# it on demand.
 #
 # Flutter is pinned to the version the face is developed and
 # verified against; bump it deliberately, with the Android
@@ -26,7 +31,7 @@ on:
 
 jobs:
   android-face:
-    name: Android face — analyze, test, debug APK
+    name: Android face — analyze, test, APK
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -58,10 +63,51 @@ jobs:
       - name: Test
         run: flutter test
 
+      - name: Restore signing key
+        id: signing
+        # The keystore and its passwords live in repo secrets; the
+        # key must never be committed. Restoring the same key on
+        # every run is what makes updates installable. Fork pull
+        # requests receive no secrets, so this step reports
+        # restored=false and the job falls back to the debug APK.
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > android/release.keystore
+            {
+              echo "storePassword=$KEYSTORE_PASSWORD"
+              echo "keyPassword=$KEY_PASSWORD"
+              echo "keyAlias=tosface"
+              echo "storeFile=release.keystore"
+            } > android/key.properties
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Signing secrets not available; falling back to the debug APK."
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release APK
+        if: steps.signing.outputs.restored == 'true'
+        run: flutter build apk --release
+
+      - name: Upload release APK
+        if: steps.signing.outputs.restored == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tos-face-android-release-apk
+          path: face-android-flutter/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Build debug APK
+        if: steps.signing.outputs.restored != 'true'
         run: flutter build apk --debug
 
       - name: Upload debug APK
+        if: steps.signing.outputs.restored != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: tos-face-android-debug-apk

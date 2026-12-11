@@ -1,0 +1,70 @@
+name: Android Face (Flutter)
+
+# The Android Flutter face (face-android-flutter): analyze, test,
+# and build the debug APK, uploaded as a downloadable artifact.
+# Path-filtered so it only runs when the face (or this workflow)
+# changes — the blocking Rust and gated Playwright jobs in ci.yml
+# are unaffected. workflow_dispatch runs it on demand.
+#
+# Flutter is pinned to the version the face is developed and
+# verified against; bump it deliberately, with the Android
+# toolchain in face-android-flutter/android checked against the
+# new version's template.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'face-android-flutter/**'
+      - '.github/workflows/android-face.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'face-android-flutter/**'
+      - '.github/workflows/android-face.yml'
+  workflow_dispatch:
+
+jobs:
+  android-face:
+    name: Android face — analyze, test, debug APK
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: face-android-flutter
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter 3.50.0
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.0
+          cache: true
+
+      - run: flutter pub get
+
+      # Info-level lints (material.dart deprecations under
+      # Flutter 3.50) are non-fatal for now; errors and warnings
+      # still fail the job.
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        run: flutter test
+
+      - name: Build debug APK
+        run: flutter build apk --debug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: tos-face-android-debug-apk
+          path: face-android-flutter/build/app/outputs/flutter-apk/app-debug.apk
+          retention-days: 30
+          if-no-files-found: error

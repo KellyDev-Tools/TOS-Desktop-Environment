@@ -252,20 +252,22 @@ Goal: broaden where TOS runs and what the prompt can do — in an order where ea
 Order:
 
 1. **GNOME shim.** Mutter does not offer layer-shell to regular clients, so GNOME needs its own small path. Chosen shape (2026-12-12): a Shell extension that only restacks/pins the existing face windows — a thin host adapter, never a second UI. KDE, Sway, Hyprland, and COSMIC continue on layer-shell.
-2. **Revive searchd.** The first parked daemon to return, feeding prompt search once local in-Brain search outgrows itself. Revive behind the existing tos-common contracts and its passing test suite.
-3. **Reduce the panic surface.** Work through the roughly 496 `.unwrap()` / `.expect()` calls in Brain and tos-common hot paths, converting daemon-killing panics into handled errors, highest-traffic code first. Each conversion lands with a test.
-4. **One packaging target only.** Revive packaging for the distro you actually run, so installing the ambient layer on a new machine is one command. The other targets stay parked.
+2. **Window receiver for the Android face.** Server-run GUI apps displayed on the phone — settable window size, zoomable region, RDP-like. Sequenced here by Timothy 2026-12-13, directly after the GNOME shim. This is a subsystem, not a slice: waypipe inside the app would make the app a Wayland compositor, so the pragmatic shape is frame streaming (headless compositor + capture on the server, viewport math on the phone) — the route gets decided when the step opens, against the placement model Phase 3 settled (run location × display location, phone as a display). It widens what a face can display, never what a remote connection can do.
+3. **Revive searchd.** The first parked daemon to return, feeding prompt search once local in-Brain search outgrows itself. Revive behind the existing tos-common contracts and its passing test suite.
+4. **Reduce the panic surface.** Work through the roughly 496 `.unwrap()` / `.expect()` calls in Brain and tos-common hot paths, converting daemon-killing panics into handled errors, highest-traffic code first. Each conversion lands with a test.
+5. **One packaging target only.** Revive packaging for the distro you actually run, so installing the ambient layer on a new machine is one command. The other targets stay parked.
 
 Done when (per step, in order):
 
 - [ ] The slice works on GNOME via the chosen shim, passing the same slice tests
+- [ ] A server-run GUI app displays on the Android face with settable size / zoomable region, launched through placement
 - [ ] Prompt search uses searchd with no change to the summon/dismiss feel
 - [ ] Brain hot paths contain no unhandled panic paths found by audit; CI stays green throughout
 - [ ] A fresh machine can be set up from the single packaging target plus the setup docs
 
-**Status (2026-12-13): step 1 built, awaiting on-device proof.** Per-surface window identity landed in the ambient face (app id + window title, unit-tested beside the layer-shell namespaces), and the restacker extension lives in `face-ambient-linux/gnome-shell-extension/` — background below windows on every workspace, chips above at the top edge without keyboard focus, prompt above all while visible with focus returned on dismiss. It renders nothing and connects to no Brain. GNOME runtime behaviour cannot be proven in CI; the step's done-when box checks when the slice behaviour passes on a real GNOME session. Steps 2–4 not started; nothing runs in parallel.
+**Status (2026-12-13): step 1 built, awaiting on-device proof.** Per-surface window identity landed in the ambient face (app id + window title, unit-tested beside the layer-shell namespaces), and the restacker extension lives in `face-ambient-linux/gnome-shell-extension/` — background below windows on every workspace, chips above at the top edge without keyboard focus, prompt above all while visible with focus returned on dismiss. It renders nothing and connects to no Brain. GNOME runtime behaviour cannot be proven in CI; the step's done-when box checks when the slice behaviour passes on a real GNOME session. Steps 2–5 not started; nothing runs in parallel. Step 2 (window receiver) was sequenced in 2026-12-13, after the GNOME shim.
 
-Still parked after this phase unless a step explicitly revives it: priorityd, loggerd (as a daemon), heuristicd, marketplaced, tos-signer, the Android faces, and the ZAYA1-8B module. The module system and services registry stay in tos-common so any of them *can* return without core surgery.
+Still parked after this phase unless a step explicitly revives it: priorityd, loggerd (as a daemon), heuristicd, marketplaced, tos-signer, and the ZAYA1-8B module. (The Android face is no longer parked wholesale: the Flutter terminal+chips face shipped in Phase 3's window, and step 2 widens it.) The module system and services registry stay in tos-common so any of them *can* return without core surgery.
 
 ## Phase 5 — XR: a protected slot, not a promise
 

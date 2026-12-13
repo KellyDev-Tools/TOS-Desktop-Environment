@@ -163,7 +163,7 @@ Chips derive from Brain-held state only. Each family below is a
 | App placement | Run location × display location; how visible the choice is by default | **Live, experiment settled** (Phase 3 closed 2026-12-13) — Scope Split's four-cell table. The machinery landed 2026-11-22 (Spec 0.1.5 §26.4): catalogue-based routing, all three prominence levels, the launch registry and relaunch. The on-device proof passed 2026-12-13 and the prominence question was decided by use: **glyph** is the default (Architecture 0.1.8) |
 | XR face (Quest) | Locally rendered panels, streamed content; never the viewpoint | **Slot kept** (platform trait exists); Phase 5 — Architecture §15 |
 | Electron face | The May remote-Brain vehicle | **Parked** — lessons carried into the ambient face |
-| Android faces (Flutter + handheld) | Thin remote faces for phone / handheld | **Parked** |
+| Android face (Flutter) | Thin remote face for phone: terminal + chips live; window receiver sequenced | **Live** (terminal + chips, PR #28); **window receiver is Phase 4 step 2** (sequenced 2026-12-13, after the GNOME shim) — server-run apps displayed on the phone, frame-streaming shape, route decided when the step opens |
 | Full workspace memory | Sessions, layouts, histories across devices | **Parked** beyond terminal persistence — Features §2 |
 
 ### Delegated — the host's job, by design

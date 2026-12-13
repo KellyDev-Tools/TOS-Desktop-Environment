@@ -101,7 +101,7 @@ frozen slice at a time — never the other way round.
 
 | Element | What it is | Status | Defined in |
 |---|---|---|---|
-| Terminal as animated background | The session as the desktop's living background layer | **Live** (Phase 1; layer-shell face; GNOME shim is Phase 4) | Architecture, Direction Update + §7.2; Visual Design §5 |
+| Terminal as animated background | The session as the desktop's living background layer | **Live** (Phase 1; layer-shell face; GNOME restacker extension built 2026-12-13, on-device proof pending) | Architecture, Direction Update + §7.2; Visual Design §5 |
 | Brain holds the truth; faces render | One headless daemon; thin faces per machine | **Live** | Architecture §3 |
 | Remote Brain as default topology | Brain on a server (e.g. tkserver); workspace follows the user | **Live** (Phase 2 closed 2026-11-22: config, reconnect, narrowing, and the tkserver end-to-end run all landed) | Direction Update; §12 reframed |
 | Three-stream protocol | Terminal, chip state, prompt — nothing else crosses remotely | **Live** (PR #16) | Architecture, "The remote surface" |

@@ -251,7 +251,7 @@ Goal: broaden where TOS runs and what the prompt can do — in an order where ea
 
 Order:
 
-1. **GNOME shim.** Mutter does not offer layer-shell to regular clients, so GNOME needs its own small path — a Shell extension or a desktop-window approximation. Pick one (open decision below), prototype it against the Phase 1 surfaces only, and hold it to the same E2E slice tests. KDE, Sway, Hyprland, and COSMIC continue on layer-shell.
+1. **GNOME shim.** Mutter does not offer layer-shell to regular clients, so GNOME needs its own small path. Chosen shape (2026-12-12): a Shell extension that only restacks/pins the existing face windows — a thin host adapter, never a second UI. KDE, Sway, Hyprland, and COSMIC continue on layer-shell.
 2. **Revive searchd.** The first parked daemon to return, feeding prompt search once local in-Brain search outgrows itself. Revive behind the existing tos-common contracts and its passing test suite.
 3. **Reduce the panic surface.** Work through the roughly 496 `.unwrap()` / `.expect()` calls in Brain and tos-common hot paths, converting daemon-killing panics into handled errors, highest-traffic code first. Each conversion lands with a test.
 4. **One packaging target only.** Revive packaging for the distro you actually run, so installing the ambient layer on a new machine is one command. The other targets stay parked.
@@ -262,6 +262,8 @@ Done when (per step, in order):
 - [ ] Prompt search uses searchd with no change to the summon/dismiss feel
 - [ ] Brain hot paths contain no unhandled panic paths found by audit; CI stays green throughout
 - [ ] A fresh machine can be set up from the single packaging target plus the setup docs
+
+**Status (2026-12-13): step 1 built, awaiting on-device proof.** Per-surface window identity landed in the ambient face (app id + window title, unit-tested beside the layer-shell namespaces), and the restacker extension lives in `face-ambient-linux/gnome-shell-extension/` — background below windows on every workspace, chips above at the top edge without keyboard focus, prompt above all while visible with focus returned on dismiss. It renders nothing and connects to no Brain. GNOME runtime behaviour cannot be proven in CI; the step's done-when box checks when the slice behaviour passes on a real GNOME session. Steps 2–4 not started; nothing runs in parallel.
 
 Still parked after this phase unless a step explicitly revives it: priorityd, loggerd (as a daemon), heuristicd, marketplaced, tos-signer, the Android faces, and the ZAYA1-8B module. The module system and services registry stay in tos-common so any of them *can* return without core surgery.
 

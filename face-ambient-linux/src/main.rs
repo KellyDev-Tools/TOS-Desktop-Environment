@@ -30,7 +30,6 @@ use webkit6::{
     UserScript, UserScriptInjectionTime, WebContext,
 };
 
-const APP_ID: &str = "net.kellydev.tos.face.ambient";
 const SCRIPT_HANDLER_NAME: &str = "tosFace";
 
 thread_local! {
@@ -47,7 +46,7 @@ fn main() {
 
     let ui_base = resolve_ui_base(&args);
     let brain_url = resolve_brain_url(&args);
-    let app = Application::builder().application_id(APP_ID).build();
+    let app = Application::builder().application_id(surfaces::APP_ID).build();
     app.connect_activate(move |app| build_ui(app, &ui_base, brain_url.as_deref()));
     // Run with a fixed argv so GTK never sees --ui / --brain / TOS flags.
     app.run_with_args(&["tos-face-ambient"]);
@@ -316,7 +315,11 @@ fn make_surface_window(
     brain_url: Option<&str>,
     auth_token: Option<&str>,
 ) -> ApplicationWindow {
-    let window = ApplicationWindow::builder().application(app).build();
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .title(spec.surface.window_title())
+        .decorated(false)
+        .build();
 
     window.init_layer_shell();
     window.set_namespace(Some(spec.surface.namespace()));

@@ -101,7 +101,7 @@ frozen slice at a time — never the other way round.
 
 | Element | What it is | Status | Defined in |
 |---|---|---|---|
-| Terminal as animated background | The session as the desktop's living background layer | **Live** (Phase 1; layer-shell face; GNOME shim is Phase 4) | Architecture, Direction Update + §7.2; Visual Design §5 |
+| Terminal as animated background | The session as the desktop's living background layer | **Live** (Phase 1; layer-shell face; GNOME restacker extension built 2026-12-13, on-device proof pending) | Architecture, Direction Update + §7.2; Visual Design §5 |
 | Brain holds the truth; faces render | One headless daemon; thin faces per machine | **Live** | Architecture §3 |
 | Remote Brain as default topology | Brain on a server (e.g. tkserver); workspace follows the user | **Live** (Phase 2 closed 2026-11-22: config, reconnect, narrowing, and the tkserver end-to-end run all landed) | Direction Update; §12 reframed |
 | Three-stream protocol | Terminal, chip state, prompt — nothing else crosses remotely | **Live** (PR #16) | Architecture, "The remote surface" |
@@ -163,7 +163,7 @@ Chips derive from Brain-held state only. Each family below is a
 | App placement | Run location × display location; how visible the choice is by default | **Live, experiment settled** (Phase 3 closed 2026-12-13) — Scope Split's four-cell table. The machinery landed 2026-11-22 (Spec 0.1.5 §26.4): catalogue-based routing, all three prominence levels, the launch registry and relaunch. The on-device proof passed 2026-12-13 and the prominence question was decided by use: **glyph** is the default (Architecture 0.1.8) |
 | XR face (Quest) | Locally rendered panels, streamed content; never the viewpoint | **Slot kept** (platform trait exists); Phase 5 — Architecture §15 |
 | Electron face | The May remote-Brain vehicle | **Parked** — lessons carried into the ambient face |
-| Android faces (Flutter + handheld) | Thin remote faces for phone / handheld | **Parked** |
+| Android face (Flutter) | Thin remote face for phone: terminal + chips live; window receiver sequenced | **Live** (terminal + chips, PR #28); **window receiver is Phase 4 step 2** (sequenced 2026-12-13, after the GNOME shim) — server-run apps displayed on the phone, frame-streaming shape, route decided when the step opens |
 | Full workspace memory | Sessions, layouts, histories across devices | **Parked** beyond terminal persistence — Features §2 |
 
 ### Delegated — the host's job, by design

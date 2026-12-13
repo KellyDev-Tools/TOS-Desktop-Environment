@@ -89,8 +89,8 @@ oversight.
 
 ## Next
 
-Phase 3 (placement) closed 2026-12-13: both flat-screen
-combinations launch from the prompt, and the prominence
-default settled from use as **glyph**. Next is Phase 4 —
-widen carefully, GNOME shim first. See the
+Phase 4 is open. Step 1, the GNOME shim, is built: the face
+windows carry per-surface identity (app id + title) and a
+restacker-only Shell extension places them on GNOME. Next is
+the on-device GNOME proof; steps 2–4 wait behind it. See the
 [Roadmap](roadmap.md).

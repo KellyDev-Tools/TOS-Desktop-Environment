@@ -278,10 +278,40 @@ pub fn parse_override(command: &str) -> (Option<Placement>, &str) {
     (None, trimmed)
 }
 
+/// Extract the executable basename from a `.desktop` `Exec=` line,
+/// skipping a leading `env` wrapper and `KEY=VALUE` assignments and
+/// stripping any absolute path prefix (e.g. `/nix/store/.../bin/foo`).
+fn exec_binary(exec: &str) -> Option<&str> {
+    let mut iter = exec.split_whitespace();
+    let mut tok = iter.next()?;
+    let mut saw_env = false;
+    loop {
+        let bare = tok.trim_matches('"').trim_matches('\'');
+        let base = bare.rsplit('/').next().unwrap_or(bare);
+        if !saw_env && base == "env" {
+            saw_env = true;
+            tok = iter.next()?;
+            continue;
+        }
+        if bare.contains('=') && !bare.starts_with('=') {
+            tok = iter.next()?;
+            continue;
+        }
+        return if base.is_empty() { None } else { Some(base) };
+    }
+}
+
 fn find_in<'a>(catalogue: &'a [AppEntry], token: &str) -> Option<&'a AppEntry> {
-    catalogue.iter().find(|e| {
-        e.id.eq_ignore_ascii_case(token) || e.name.eq_ignore_ascii_case(token)
-    })
+    catalogue
+        .iter()
+        .find(|e| e.id.eq_ignore_ascii_case(token) || e.name.eq_ignore_ascii_case(token))
+        .or_else(|| {
+            catalogue.iter().find(|e| {
+                exec_binary(&e.exec)
+                    .map(|bin| bin.eq_ignore_ascii_case(token))
+                    .unwrap_or(false)
+            })
+        })
 }
 
 /// Resolve a submission (override already stripped) to a GUI
@@ -491,5 +521,51 @@ mod tests {
             Prominence::parse_setting(Some("bogus")),
             Prominence::Glyph
         );
+    }
+
+    #[test]
+    fn matches_exec_binary_names() {
+        let server = vec![
+            entry("org.gnome.eog", "Image Viewer", "eog %U"),
+            entry("org.gnome.Calculator", "Calculator", "gnome-calculator"),
+        ];
+        let host = vec![
+            entry("org.gnome.Nautilus", "Files", "nautilus --new-window %U"),
+            entry("org.gnome.Calculator", "Calculator", "gnome-calculator"),
+            entry(
+                "org.gnome.Characters",
+                "Characters",
+                "/nix/store/abc-gnome-characters/bin/gnome-characters",
+            ),
+            entry(
+                "libation",
+                "Libation",
+                "env WEBKIT_DISABLE_COMPOSITING_MODE=1 libation",
+            ),
+        ];
+
+        // Reverse-DNS desktop entries match by Exec binary name.
+        let m = resolve_launch("nautilus", &server, &host).unwrap();
+        assert_eq!(m.app_id, "org.gnome.Nautilus");
+        assert_eq!(m.default_placement(), Placement::Host);
+        assert!(m.server_exec.is_none());
+
+        let m = resolve_launch("eog /tmp/pic.png", &server, &host).unwrap();
+        assert_eq!(m.app_id, "org.gnome.eog");
+        assert_eq!(m.default_placement(), Placement::ServerDisplay);
+        assert_eq!(m.server_exec.as_deref(), Some("eog %U /tmp/pic.png"));
+
+        let m = resolve_launch("gnome-calculator", &server, &host).unwrap();
+        assert!(m.host_exec.is_some() && m.server_exec.is_some());
+        assert_eq!(m.default_placement(), Placement::Host);
+
+        // Absolute Nix store path matches by basename.
+        let m = resolve_launch("gnome-characters", &server, &host).unwrap();
+        assert_eq!(m.app_id, "org.gnome.Characters");
+
+        // `env VAR=1 binary` matches the binary, never `env`.
+        assert!(resolve_launch("env", &server, &host).is_none());
+        let m = resolve_launch("libation", &server, &host).unwrap();
+        assert_eq!(m.app_id, "libation");
     }
 }

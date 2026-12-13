@@ -164,7 +164,8 @@ fn handle_launch(directive: surfaces::LaunchDirective) {
         "host" => vec!["sh".to_string(), "-c".to_string(), exec],
         "server" => match std::env::var("TOS_WAYPIPE_TARGET") {
             Ok(target) if !target.trim().is_empty() => {
-                surfaces::waypipe_argv(&target, &exec)
+                let extra = std::env::var("TOS_WAYPIPE_ARGS").unwrap_or_default();
+                surfaces::waypipe_argv_with_args(&extra, &target, &exec)
             }
             _ => {
                 eprintln!(
@@ -228,6 +229,18 @@ fn build_ui(app: &Application, ui_base: &str, brain_url: Option<&str>) {
     // no token presented (tokenless Brain), never an error.
     let auth_token = surfaces::auth_token_path()
         .and_then(|path| surfaces::read_auth_token(&path));
+
+    if let Some(display) = gtk4::gdk::Display::default() {
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_data(
+            "window.tos-transparent { background-color: transparent; background-image: none; }",
+        );
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
 
     for surface in Surface::all() {
         let spec = surfaces::spec(surface);
@@ -369,6 +382,7 @@ fn make_surface_window(
         .user_content_manager(&ucm)
         .build();
     if spec.transparent {
+        window.add_css_class("tos-transparent");
         view.set_background_color(&gtk4::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
     }
     view.load_uri(&surfaces::ui_url_with_brain(ui_base, spec.surface, brain_url));

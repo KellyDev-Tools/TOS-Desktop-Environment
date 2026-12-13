@@ -406,7 +406,13 @@ fn parse_host_app(id: &str, contents: &str) -> Option<HostApp> {
 /// environment variable) — an ssh destination, with any ssh
 /// options its owner needs, as separate words.
 pub fn waypipe_argv(target: &str, exec: &str) -> Vec<String> {
-    let mut argv: Vec<String> = vec!["waypipe".into(), "ssh".into()];
+    waypipe_argv_with_args("", target, exec)
+}
+
+pub fn waypipe_argv_with_args(extra_args: &str, target: &str, exec: &str) -> Vec<String> {
+    let mut argv: Vec<String> = vec!["waypipe".into()];
+    argv.extend(extra_args.split_whitespace().map(str::to_string));
+    argv.push("ssh".into());
     argv.extend(target.split_whitespace().map(str::to_string));
     argv.push(exec.to_string());
     argv
@@ -544,6 +550,11 @@ mod tests {
         assert_eq!(
             argv,
             ["waypipe", "ssh", "tim@tkserver", "-p", "53243", "firefox"]
+        );
+        let argv = waypipe_argv_with_args("--no-gpu", "tos@192.168.100.2", "eog");
+        assert_eq!(
+            argv,
+            ["waypipe", "--no-gpu", "ssh", "tos@192.168.100.2", "eog"]
         );
     }
 

@@ -232,16 +232,18 @@ Work:
   - Sensible defaults per type — terminals and (later) AI on the server, heavy or GPU-sensitive local apps on the host.
   - A small glyph on each chip showing where that item is running.
   - An override in the prompt for the launches where you care.
-  - A single preference controlling how prominent the choice is: invisible default, quiet glyph only, or explicit choice per launch.
+  - A single preference controlling how prominent the choice is: invisible, quiet glyph only (the default, chosen from use 2026-12-13), or explicit choice per launch.
 - Live with each setting for real work before deciding. Record the decision in the architecture docs when it settles.
 
 Done when:
 
-- [ ] Both flat-screen combinations launch from the prompt without manual shell workarounds
-- [ ] The placement preference exists, switches behaviour without a rebuild, and the default is chosen from actual use
-- [ ] A mis-placed app can be identified from its chip and relaunched in the other location from the prompt
+- [x] Both flat-screen combinations launch from the prompt without manual shell workarounds
+- [x] The placement preference exists, switches behaviour without a rebuild, and the default is chosen from actual use
+- [x] A mis-placed app can be identified from its chip and relaunched in the other location from the prompt
 
 **Status (2026-11-22): the placement machinery is built (PR #26); the experiment itself is now a matter of use.** Spec 0.1.5 §26.4 defines the model. The Brain routes prompt submissions from desktop-entry catalogues — its own machine's, read from the XDG dirs, and the face host's, synced by the face — through both prompt paths (`prompt_submit` inline; the ambient prompt bar asks via `prompt_launch` and falls back to typing into the terminal on a SESSION answer, so non-launch submissions are untouched). Resolution: `here:` / `server:` override > prominence > default (host if the host has the app, else server-display). All three prominence levels are real: invisible and glyph decide silently; explicit parks the launch until the face's choice card answers. Decided launches enter a registry — the chips strip renders it as a glyph row (H/S) with a relaunch-in-the-other-location button per entry — and execute at the face's edge: the GTK shell spawns host launches detached in the user session, and server launches via waypipe to `TOS_WAYPIPE_TARGET`, failing loudly in its journal when that is unset. Gated specs cover the routing protocol headlessly and the choice card + glyph row through the face; both join the CI gate with this PR. What remains for the done-when boxes is deliberately not code: the on-device proof that both combinations launch cleanly (the GTK shell and waypipe edges are Timothy's run, like the grid retest was), and the prominence default chosen from living with each setting. The phase stays open until both land.
+
+**Status (2026-12-13): Phase 3 is closed.** Both remaining items landed. The launch proof passed on device against a container Brain standing in as the second system (host launch and server-display via waypipe, no host Wayland socket leak), after three fixes the proof itself surfaced: placement matching by `Exec` binary name (typing `nautilus`/`eog` must resolve reverse-DNS entries, Nix store paths, and `env` wrappers), `TOS_WAYPIPE_ARGS` for host-specific waypipe flags, and a transparent-window CSS class so the GTK theme background stops painting over surface transparency. The prominence default is settled from use: **glyph** — visible and correctable, no per-launch question (Architecture 0.1.8 §26.4). What carries forward: Phase 4 widens from here, GNOME shim first.
 
 ## Phase 4 — Widen carefully, one piece at a time
 

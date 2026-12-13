@@ -89,7 +89,8 @@ oversight.
 
 ## Next
 
-Phase 3 is the placement experiment: the Brain runs remotely
-by default now — when the prompt launches something, where
-should it run, and does the user choose, or never think about
-it? See the [Roadmap](roadmap.md).
+Phase 3 (placement) closed 2026-12-13: both flat-screen
+combinations launch from the prompt, and the prominence
+default settled from use as **glyph**. Next is Phase 4 —
+widen carefully, GNOME shim first. See the
+[Roadmap](roadmap.md).

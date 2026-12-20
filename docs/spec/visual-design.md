@@ -2,11 +2,13 @@
 
 **Purpose:** This document defines the visual language, UI layout, animation system, and multi-sensory feedback model for **TOS** (**Terminal On Steroids**). It is the authoritative reference for how TOS looks, sounds, and feels. For system structure and IPC contracts, refer to the Architecture Specification.
 
-**Version:** 0.1.3
+**Version:** 0.1.4
+
+> **Spec 0.1.4 — 2026-12-19:** Adds §5.6 (the slim prompt layer and the extra-keys layer, with keyboard-aware docking) and §5.7 (chip-flow motion: rows-only streams sliding in from the edges, uniform spacing, portion-wise vanishing into the centre overlap, mirrored right side, infinite-loop drag). Decided by Timothy 2026-12-19 from tappable mockups iterated on his phone; the app-drawer chip motion is rejected. Search, AI and voice remain future goals parked with their providers — the slim prompt is the present definition and evolves when they revive. Open items are marked TBD in §5.7. The 0.1.3 text is preserved in git history.
 
 > **Spec 0.1.1 — 2026-11-17:** Carried forward from 0.1.0; the 0.1.1 revision defines the chip system as a logical dynamic user experience and lives in the [Architecture Specification](./architecture.md) (front note, §7.7) and the [Feature Specifications](./features.md) (§1). The 0.1.0 text is preserved in git history.
 > **Spec 0.1.2 — 2026-11-21:** Carried forward from 0.1.1; the 0.1.2 revision makes the chip system dynamic against in-progress typing (type-ahead filtering, the panel's dotfiles switch) and sets the face terminal rendering requirement (canvas, not DOM). It lives in the [Architecture Specification](./architecture.md) (Spec 0.1.2 note). The 0.1.1 text is preserved in git history.
-> **Spec 0.1.3 — 2026-11-22:** Adds §5, defining the ambient terminal plane for the three-surface face: the perspective (vanishing-point) rendering of the background terminal, the wallpaper layering and legibility rules, the chip panels' overlap zone, and the focus/dismiss fade timings. The perspective treatment is the Cinematic Triangular treatment (see the [Ecosystem Specification](./ecosystem.md) §1.5), defined here as the background terminal's goal-state rendering. §5.5 records the design-language decision: LCARS is an influence and a possible future theme, not the product's identity or default skin. The 0.1.2 text is preserved in git history.
+> **Spec 0.1.3 — 2026-11-22:** Adds §5, defining the ambient terminal plane for the three-surface face (now four surfaces, §5.6): the perspective (vanishing-point) rendering of the background terminal, the wallpaper layering and legibility rules, the chip panels' overlap zone, and the focus/dismiss fade timings. The perspective treatment is the Cinematic Triangular treatment (see the [Ecosystem Specification](./ecosystem.md) §1.5), defined here as the background terminal's goal-state rendering. §5.5 records the design-language decision: LCARS is an influence and a possible future theme, not the product's identity or default skin. The 0.1.2 text is preserved in git history.
 
 > **Direction update — 2026-11-15:** TOS is being refocused as an ambient layer inside a host desktop (see the [Architecture Specification](./architecture.md), Direction Update). This document becomes **more** central, not less: the zoom/slide motion language and visual hierarchy defined here are the core of the background terminal, chips overlay, and prompt overlay. Apply it to those three surfaces first. See [Scope Split](../decisions/2026-11-15-scope-split.md) and [Roadmap](../roadmap.md).
 
@@ -176,8 +178,8 @@ Scrolling the Cinematic Triangular terminal triggers subtle haptic detents. Spat
 
 ## 5. The Ambient Terminal Plane
 
-How the background terminal of the three-surface face (terminal,
-chips, prompt) is rendered and how it moves. This section defines
+How the background terminal of the face (terminal, chips,
+prompt, and the extra-keys layer of §5.6) is rendered and how it moves. This section defines
 the visual treatment only: the terminal's content and behaviour
 stay those of a completely normal terminal, and nothing here
 changes what the terminal is — only how the background surface
@@ -251,3 +253,92 @@ theme modules (Ecosystem Specification §1.8) may restyle the
 surfaces, and an LCARS theme is a legitimate future module —
 one theme among others, arriving with the theme system, not
 before it.
+
+### 5.6 The prompt and extra-keys layers
+
+Below the plane sit two further layers, each knowing only its
+own region. Neither is docked to the terminal. With the
+terminal and chips, the face has four surfaces.
+
+**The prompt layer** is slim: one command field, a submit
+control, and dismissal — nothing else, and nothing below it.
+It promises only what is live. Modes whose providers are
+parked (search, AI) and voice input are future goals, not
+represented in it — no mode selector, no mic/sparkle/slash
+controls, no placeholder text naming them, no indicator hints
+beneath it — until a provider revives and the definition grows
+to match. The prompt summons and dismisses with the §5.4
+motion (400 ms in, 300 ms out).
+
+**The extra-keys layer** carries the keys touchscreen
+keyboards lack, as one horizontally sliding row with uniform
+spacing; overflow slides off screen. The first twelve are
+fixed — ESC, TAB, CTRL, ALT, the arrows, HOME, END, PGUP,
+PGDN — followed in order of need by punctuation
+(`| ~ / - _ $ & ; : ' " < > [ ] { } ( ) = * \ ` ! ? # % ^ + , .`),
+then F1–F12, INS and DEL, slid into view when wanted. CTRL
+and ALT latch: one tap arms the next key as a chord, a double
+tap locks, a further tap releases. Keys are tappable controls
+that send raw key events to the Brain for encoding
+(Architecture §26.3 — no pre-brain parsing); they act on the
+terminal, never on the prompt — ESC reaches the terminal and
+does not dismiss the prompt. Punctuation keys type into the
+prompt, or send as chords under a latched modifier. What a
+punctuation key does while the prompt is dismissed is TBD.
+
+**Placement follows the virtual keyboard.** When it is open,
+the extra keys dock directly above it with the prompt above
+them, so thumbs never leave the keyboard zone. When it is
+closed, the cluster rests at the bottom of the screen with the
+keys above the prompt. The face detects the keyboard from the
+platform's own inset reporting (Android `viewInsets`, browser
+`visualViewport`; desktop assumes a physical keyboard and the
+compositor's text-input handling); the layers ride its motion
+rather than jumping. Whether extra keys show on a desktop
+with a physical keyboard is TBD.
+
+### 5.7 Chip-flow motion
+
+How chips populate into and out of the screen. Population
+source and generations are Architecture §7.7 and unchanged;
+this section defines only the motion and regions. It replaces
+any paged/app-drawer presentation, which is rejected: chips
+slide, like the extra keys.
+
+- **Regions.** Left and right chip regions sit in the upper
+  corners, flanking the plane (§5.3). Overflow travels toward
+  the centre, where the two regions overlap at the plane's
+  vanishing point. The readable portion is never overlapped.
+- **Rows only.** No columns. Screen height determines the row
+  count; each row is one horizontal stream of chips. How
+  region proportions and row count adapt to other screen
+  shapes and sizes (XR, ultrawide, portrait phone, small
+  windows) is TBD — this section is settled for phone and
+  desktop forms and is the starting point for the rest.
+- **Slide in from the edge.** Chips enter by sliding in from
+  their corner edge — on initial populating, on a new
+  generation, and in regular drag motion. The loop wrap
+  slides; a chip never pops in or out. Whether entry travels
+  as one train (deepest chip first, uniform gap held) or
+  issues from the corner in order (gaps compressing while
+  filling) is TBD.
+- **Uniform spacing.** The gap between chips is uniform, like
+  the extra-keys row, including across the loop wrap. A chip's
+  label stays fixed inside its pill through the whole travel.
+- **Infinite-loop drag.** A drag starting in a primary region
+  (not the overflow) moves that side's chips into and out of
+  the visible zone in an infinite loop. The two sides are
+  independent. Drags do not start in the overflow region.
+- **Mirrored right side.** The right region mirrors the left's
+  behaviour — flow and drag direction — not its content.
+- **Portion-wise vanishing.** Only the part of a chip inside
+  the overflow region fades; a chip is fully evaporated by the
+  region overlap at the centre. There is no gradient wash over
+  the region, no slice line at its edge, and no whole-chip
+  fade: a long chip dissolves progressively from its leading
+  edge while the portion still in the primary region stays
+  fully solid.
+- **Generation transition TBD.** Whether a new generation
+  pushes the old set into the vanishing point as the new set
+  issues from the corner, or replaces it at the source, is not
+  yet decided; both were mocked up.

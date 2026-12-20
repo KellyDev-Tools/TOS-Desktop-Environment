@@ -382,3 +382,13 @@ generation-push animation (old set translating 40% of region
 width inward over 700 ms ease-in while scaling to 0.45 and
 blurring out) is one of the two TBD generation options, not a
 settled parameter.
+
+![TOS ambient desktop concept art](../prototypes/tos-ambient-desktop-concept.svg)
+
+*Concept art, approved by Timothy 2026-12-20: the ambient
+desktop assembled — perspective plane, five chip rows per side
+streaming over the plane's top and dissolving portion-wise
+toward the centre, extra-keys row, slim prompt. Illustrative,
+not normative: where the image and §5.7.1 disagree, the
+parameters govern. (Kept as an SVG embedding the raster
+because the push route is text-only.)*

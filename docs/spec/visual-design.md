@@ -4,7 +4,7 @@
 
 **Version:** 0.1.4
 
-> **Spec 0.1.4 — 2026-12-19:** Adds §5.6 (the slim prompt layer and the extra-keys layer, with keyboard-aware docking) and §5.7 (chip-flow motion: rows-only streams sliding in from the edges, uniform spacing, portion-wise vanishing into the centre overlap, mirrored right side, infinite-loop drag). Decided by Timothy 2026-12-19 from tappable mockups iterated on his phone; the app-drawer chip motion is rejected. Search, AI and voice remain future goals parked with their providers — the slim prompt is the present definition and evolves when they revive. Open items are marked TBD in §5.7. The 0.1.3 text is preserved in git history.
+> **Spec 0.1.4 — 2026-12-19:** Adds §5.6 (the slim prompt layer and the extra-keys layer, with keyboard-aware docking) and §5.7 (chip-flow motion: rows-only streams sliding in from the edges, uniform spacing, portion-wise vanishing into the centre overlap, mirrored right side, infinite-loop drag). Decided by Timothy 2026-12-19 from tappable mockups iterated on his phone; the app-drawer chip motion is rejected. Search, AI and voice remain future goals parked with their providers — the slim prompt is the present definition and evolves when they revive. Open items are marked TBD in §5.7. §5.7 also records the approved prototype's exact geometry parameters, and the prototype itself is kept at `docs/prototypes/tos-chip-flow-prototype.html` as the reference mockup. The 0.1.3 text is preserved in git history.
 
 > **Spec 0.1.1 — 2026-11-17:** Carried forward from 0.1.0; the 0.1.1 revision defines the chip system as a logical dynamic user experience and lives in the [Architecture Specification](./architecture.md) (front note, §7.7) and the [Feature Specifications](./features.md) (§1). The 0.1.0 text is preserved in git history.
 > **Spec 0.1.2 — 2026-11-21:** Carried forward from 0.1.1; the 0.1.2 revision makes the chip system dynamic against in-progress typing (type-ahead filtering, the panel's dotfiles switch) and sets the face terminal rendering requirement (canvas, not DOM). It lives in the [Architecture Specification](./architecture.md) (Spec 0.1.2 note). The 0.1.1 text is preserved in git history.
@@ -342,3 +342,43 @@ slide, like the extra keys.
   pushes the old set into the vanishing point as the new set
   issues from the corner, or replaces it at the source, is not
   yet decided; both were mocked up.
+
+**Content per side** is Architecture §7.3: the left region is
+context and options (directory entries, pinned paths, file
+targets — slowly changing), the right region is the priority
+stack and actions (the current context's actions, newest chip
+set in front). This section governs only how those chips move.
+
+#### §5.7.1 Settled starting geometry (prototype parameters)
+
+The numbers below are taken verbatim from the approved
+reference prototype (`docs/prototypes/tos-chip-flow-prototype.html`,
+2026-12-19). They are the settled starting geometry for phone
+and desktop forms; how they adapt to other screen shapes and
+sizes (XR, ultrawide, portrait, small windows) remains TBD.
+Percentages are of the face's own width/height unless stated;
+pixel values are CSS pixels at the prototype's scale and are
+the contract the two renderers share until the 2a contract
+extraction restates them as design tokens.
+
+| Parameter | Value |
+| --- | --- |
+| Chip region size | 56% of face width × 46% of face height, top edge at 2% of face height, flush to its corner edge; the two regions overlap across the centre 12% of face width |
+| Primary region (drag may start) | Corner-side 55% of region width |
+| Overflow / vanishing | A chip begins dissolving when its leading edge passes 50% of region width and is fully evaporated at 84% of region width; the mask is linear across that span, portion-wise |
+| Tap target | A chip accepts taps while its vanishing progress is ≤ 0.6 |
+| Rows | `max(2, floor(region height / 40px))`; chips distributed round-robin across rows; first row top offset 8px, row pitch 40px |
+| Chip pill | Height ≈29px (7px vertical padding, 12.5px semibold label), width = label text width + 26px, fully rounded (999px radius), 1px border |
+| Chip gap | 8px uniform, including across the loop wrap; each row's loop span is the sum of chip widths + gaps |
+| Slide-in | 1150 ms, cubic ease-out (`1 − (1 − p)³`); the whole stream travels as one train from fully off-edge (shift = longest row span + 16px), uniform gap held |
+| Drag | 1:1 with the pointer; >4px movement counts as a drag, not a tap; grabbing mid-slide-in catches the stream where it is |
+| Momentum | Release velocity decays ×0.94 per frame until ≤0.05 px/frame; the loop wraps seamlessly (a ghost copy renders one span behind) |
+| Plane (context) | Plane wrap inset 7% each side, top at 5%, height 56% of face height; top edge 28% of bottom width (clip 36%→64% at top, full width at bottom) |
+| Prompt/keys cluster (context) | Width `min(680px, 96%)`, bottom offset 3%; keys min 44×36px, 5px gap, 10px radius; prompt fully rounded, 36px field, 40px submit |
+
+The prototype's zone outlines, source-dot styling, generation
+toggle and log line are scaffolding, not product UI. Its
+generation-push animation (old set translating 40% of region
+width inward over 700 ms ease-in while scaling to 0.45 and
+blurring out) is one of the two TBD generation options, not a
+settled parameter.

@@ -2,7 +2,9 @@
 
 **Purpose:** This document consolidates the detailed specifications for major TOS features that extend the core architecture. Each section is self-contained and cross-references the [Architecture Specification](./architecture.md) and [Ecosystem Specification](./ecosystem.md) as needed.
 
-**Version:** 0.1.2
+**Version:** 0.1.3
+
+> **Spec 0.1.3 — 2026-12-19:** Governing note added to §1: in the ambient layer the prompt is slim and the extra-keys layer exists (Visual Design §5.6–§5.7, Architecture §7.1 clarification 2026-12-19); this document's mode-selector/mic descriptions are the standalone framing. The 0.1.2 text is preserved in git history.
 
 > **Spec 0.1.1 — 2026-11-17:** Carried forward from 0.1.0; the 0.1.1 revision defines the chip system as a logical dynamic user experience and lives in the [Architecture Specification](./architecture.md) (front note, §7.7) and the [Feature Specifications](./features.md) (§1). The 0.1.0 text is preserved in git history.
 > **Spec 0.1.2 — 2026-11-21:** Carried forward from 0.1.1; the 0.1.2 revision makes the chip system dynamic against in-progress typing (type-ahead filtering, the panel's dotfiles switch) and sets the face terminal rendering requirement (canvas, not DOM). It lives in the [Architecture Specification](./architecture.md) (Spec 0.1.2 note). The 0.1.1 text is preserved in git history.
@@ -33,6 +35,8 @@ The Persistent Unified Prompt exists at every level. It is always visible, alway
 
 This is not a new level. It is a persistent overlay state that sits above whatever level the user is currently on. It can be invoked at Level 1 while surveying sectors, at Level 3 while a graphical app is in focus, or anywhere in between. The user's current view zooms back spatially to make room. Output appears. Action chips offer what to do next. The user decides whether to dive in or dismiss and continue.
 
+> **2026-12-19 clarification:** In the ambient layer the prompt is slim — one command field, submit, dismiss, no mode selector, mic, or indicator hints while the SEARCH/AI and voice providers are parked (future goals, not deletions) — and a fourth surface, the extra-keys layer, carries the keys touchscreen keyboards lack. Chip-flow motion is rows-only edge-sliding streams with portion-wise vanishing. See Visual Design §5.6–§5.7 and the Architecture §7.1 clarification; the mode-selector/mic descriptions below are the standalone framing.
+>
 > **0.1.1 clarification:** In the ambient layer this surface is the chips + prompt overlays, and the chip system follows Architecture §7.7 as revised in 0.1.1: chips are issued in generations from Brain-held state (never from terminal output), the prompt input is an independent overlay element rather than part of the bezel, and command output is never rendered into the overlay — it stays in the terminal (§1.6 as revised).
 
 ### 1.2 Triggers

@@ -37,19 +37,25 @@ Hyprland, COSMIC) keeps window management, application launching and
 lifecycle, notifications, and the login session. TOS does the one
 thing it is for, on top.
 
-**Three surfaces.** The face is thin and has exactly three:
+**Four surfaces.** The face is thin and has exactly four:
 
 - the **terminal as animated background** — a live terminal session
   rendered as the desktop's background layer, dimmed and ambient at
   rest; the zoomed-out state of the hierarchy, literally;
 - a **chips overlay** — glanceable, touch-friendly, never stealing
   focus;
-- a **prompt overlay** — the Unified Prompt, summoned on demand,
-  zooming or sliding in, taking focus while used, dismissing just as
-  fast. The summon is the product's signature interaction: it is how
-  the user builds spatial memory of where the terminal lives. The
-  prompt is docked to nothing; it acts independently of the terminal
-  it summons over.
+- a **prompt overlay** — slim: one command field, submit, dismiss,
+  summoned on demand, zooming or sliding in, taking focus while
+  used, dismissing just as fast. The summon is the product's
+  signature interaction: it is how the user builds spatial memory
+  of where the terminal lives. The prompt is docked to nothing; it
+  acts independently of the terminal it summons over. Search, AI
+  and voice prompts are future goals, parked with their providers;
+  the slim prompt evolves when they revive;
+- an **extra-keys layer** — a sliding row of the keys touchscreen
+  keyboards lack, with latch modifiers, docking above the virtual
+  keyboard when it is open. It sends raw key events to the Brain;
+  the three-stream protocol is unchanged.
 
 **One Brain, truth in one place.** A single headless Brain holds the
 sessions, sectors, and state. Faces are renderers of Brain-held truth,
@@ -106,7 +112,9 @@ frozen slice at a time — never the other way round.
 | Remote Brain as default topology | Brain on a server (e.g. tkserver); workspace follows the user | **Live** (Phase 2 closed 2026-11-22: config, reconnect, narrowing, and the tkserver end-to-end run all landed) | Direction Update; §12 reframed |
 | Three-stream protocol | Terminal, chip state, prompt — nothing else crosses remotely | **Live** (PR #16) | Architecture, "The remote surface" |
 | Mesh-VPN transport | Tailscale/WireGuard carries identity + encryption; SSH fallback is break-glass | **In progress** (settles at the tkserver run) | Scope Split |
-| Prompt overlay (Unified Prompt) | One input for command, search, AI; summoned, independent, docked to nothing | **Live** for CMD (Phases 1/1.6) | Architecture §7.1 (as corrected by the 0.1.1 note); Features §1 |
+| Prompt overlay (slim prompt) | One command field, submit, dismiss; summoned, independent, docked to nothing. Search/AI/voice modes undefined while providers parked — future goals, not deletions | **Live** for CMD (Phases 1/1.6); slim definition 2026-12-19 | Visual Design §5.6; Architecture §7.1 (0.1.1 + 2026-12-19 notes); Features §1 |
+| Extra-keys layer | Sliding row of keys touchscreen keyboards lack; latch modifiers; keyboard-aware docking | **Defined in mockup** (2026-12-19), not yet built | Visual Design §5.6; Architecture §7.1 note |
+| Chip-flow motion | Rows-only streams sliding in from the corner edges; uniform spacing; portion-wise vanishing into the centre overlap; mirrored right side; infinite-loop drag from the primary region | **Defined in mockup** (2026-12-19), not yet built; generation transition + entry order TBD | Visual Design §5.7 |
 | Chips overlay | Glanceable status + accelerator strip | **Live** | Architecture §7.3–§7.7 |
 | Chip lifecycle | Chip sets in generations; older sets deprecate and fall away | **Live** (0.1.1 model; Phase 1.6) | Architecture §7.7 |
 | Dynamic chips | Panels filter against in-progress typing; dotfiles switch on the panel | **Live** (Phase 1.7, PR #18) | Architecture, 0.1.2 note |

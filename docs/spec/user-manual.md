@@ -2,7 +2,9 @@
 
 **Purpose:** This document is the comprehensive guide for users interacting with the TOS environment. It covers the UI hierarchy, command systems, and workflow optimization.
 
-**Version:** 0.1.2
+**Version:** 0.1.3
+
+> **Spec 0.1.3 — 2026-12-19:** Governing note added to §4: in the ambient layer the prompt is slim and the extra-keys layer exists (Visual Design §5.6–§5.7, Architecture §7.1 clarification 2026-12-19); this manual's mode-selector/mic descriptions are the standalone framing. The 0.1.2 text is preserved in git history.
 
 > **Spec 0.1.1 — 2026-11-17:** Carried forward from 0.1.0; the 0.1.1 revision defines the chip system as a logical dynamic user experience and lives in the [Architecture Specification](./architecture.md) (front note, §7.7) and the [Feature Specifications](./features.md) (§1). The 0.1.0 text is preserved in git history.
 > **Spec 0.1.2 — 2026-11-21:** Carried forward from 0.1.1; the 0.1.2 revision makes the chip system dynamic against in-progress typing (type-ahead filtering, the panel's dotfiles switch) and sets the face terminal rendering requirement (canvas, not DOM). It lives in the [Architecture Specification](./architecture.md) (Spec 0.1.2 note). The 0.1.1 text is preserved in git history.
@@ -45,6 +47,9 @@ The mode selector at the left side of the Persistent Unified Prompt switches the
 ---
 
 ## 4. The Persistent Unified Prompt
+
+> **2026-12-19 clarification:** In the ambient layer the prompt is slim — one command field, submit, dismiss, no mode selector, mic, or indicator hints while the SEARCH/AI and voice providers are parked (future goals, not deletions) — and a fourth surface, the extra-keys layer, carries the keys touchscreen keyboards lack, docking above the virtual keyboard when it is open. Chips flow as rows-only streams sliding in from the corner edges and vanishing portion-wise into the centre. See Visual Design §5.6–§5.7; the descriptions below are the standalone framing.
+
 
 The bottom bezel is the permanent command interface — it is always visible, always accessible, and always ready. It has three sections:
 

@@ -1,0 +1,271 @@
+<!--
+  TOS chip-flow reference prototype — 2026-12-19.
+  The tappable mockup Timothy approved ("Sweet I am happy with this
+  let's write it up"); it is the reference implementation for
+  Visual Design §5.7 geometry and motion parameters. The zone
+  outlines, generation-mode toggle and log line are prototype
+  scaffolding, not product UI. Generation transition (push vs
+  replace) is still TBD in §5.7 — both modes are mocked here.
+-->
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TOS — chip flow regions</title>
+<style>
+*{box-sizing:border-box;margin:0;font-family:ui-sans-system,system-ui,sans-serif}
+body{background:#0b1226;color:#e8f4ff}
+.stage{position:relative;aspect-ratio:16/10;max-height:64vh;width:100%;overflow:hidden;touch-action:none;
+ background:linear-gradient(180deg,#16264c 0%,#33477a 34%,#c98a6b 52%,#2c3e63 58%,#0d1832 100%)}
+.plane-wrap{position:absolute;left:7%;right:7%;top:5%;height:56%;pointer-events:none}
+.plane{position:absolute;inset:0;background:linear-gradient(180deg,rgba(90,160,220,.10),rgba(20,50,90,.28));
+ clip-path:polygon(36% 0,64% 0,100% 100%,0 100%)}
+.plane-wrap svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.plane-wrap polygon{fill:none;stroke:rgba(150,225,255,.7);stroke-width:1.5}
+.readable{position:absolute;left:8%;right:8%;bottom:3%;font-family:ui-monospace,monospace;
+ font-size:clamp(9px,2.4vw,13px);line-height:1.55;text-shadow:0 1px 6px #000;white-space:nowrap;overflow:hidden}
+.readable .g{color:#7ee787}.readable .c{color:#79c0ff}.readable .y{color:#e3b341}
+/* chip regions: blue left, white right; yellow overflow vanishing toward center-top */
+.region{position:absolute;top:2%;width:56%;height:46%;overflow:hidden;cursor:grab;z-index:5}
+.region:active{cursor:grabbing}
+.region.left{left:0}
+.region.right{right:0}
+.region .zone{position:absolute;inset:0;pointer-events:none;border:2px solid;border-radius:14px}
+.region.left .zone{border-color:rgba(70,150,255,.85)}
+.region.right .zone{border-color:rgba(255,255,255,.85)}
+.region .overflow{position:absolute;top:0;height:100%;width:52%;pointer-events:none;
+ background:linear-gradient(90deg,transparent,rgba(255,210,80,.20))}
+.region.left .overflow{right:0}
+.region.right .overflow{left:0;transform:scaleX(-1)}
+.source{position:absolute;top:2%;width:44px;height:44px;border-radius:14px;background:#05070d;z-index:6;
+ border:1px solid rgba(255,255,255,.25)}
+.source.left{left:1.5%}.source.right{right:1.5%}
+.chip{position:absolute;display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 0;text-align:center;border-radius:999px;
+ background:rgba(16,34,64,.82);border:1px solid rgba(140,210,255,.5);color:#e8f4ff;
+ font-size:12.5px;font-weight:600;white-space:nowrap;will-change:transform,opacity;user-select:none}
+.chip.dir{border-color:rgba(126,231,135,.65)}
+.chip.act{border-color:rgba(227,179,65,.7)}
+.cluster{position:absolute;left:50%;transform:translateX(-50%);bottom:3%;width:min(680px,96%);z-index:7;
+ display:flex;flex-direction:column}
+.keys{display:flex;flex-wrap:nowrap;gap:5px;overflow-x:auto;padding:2px 2px 6px;scrollbar-width:none}
+.keys::-webkit-scrollbar{display:none}
+.key{flex:1 0 auto;min-height:36px;min-width:44px;padding:6px 8px;border-radius:10px;
+ border:1px solid rgba(140,210,255,.45);background:rgba(16,34,64,.78);color:#e8f4ff;font-size:12px;font-weight:600}
+.prompt{background:rgba(10,24,48,.85);border:1px solid rgba(140,220,255,.55);border-radius:999px;
+ padding:5px 5px 5px 16px;display:flex;gap:8px;align-items:center}
+.prompt .chev{font-size:18px;color:#aee9ff}
+.prompt input{flex:1;min-width:0;background:none;border:0;outline:0;color:#e8f4ff;font-size:15px;min-height:36px}
+.submit{width:40px;height:40px;flex:none;border-radius:999px;border:1px solid rgba(140,220,255,.6);
+ background:rgba(30,90,140,.9);color:#fff;font-size:16px}
+.bar{display:flex;flex-direction:column;gap:6px;padding:8px;background:#0d1832}
+#log{font-family:ui-monospace,monospace;font-size:12px;color:#aee9ff;text-align:center;
+ background:rgba(8,20,42,.9);border-radius:999px;padding:7px 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.controls{display:flex;gap:8px;align-items:center;justify-content:center;font-size:13px;flex-wrap:wrap}
+.controls button{background:rgba(16,34,64,.9);color:#dff3ff;border:1px solid rgba(140,210,255,.45);
+ border-radius:999px;padding:7px 13px;cursor:pointer;font-size:13px;min-height:36px}
+.controls button.on{border-color:#7ee7ff;background:rgba(30,80,130,.95)}
+</style></head><body>
+<div class="stage" id="stage">
+  <div class="plane-wrap">
+    <div class="plane"><div class="readable">
+      <div><span class="c">→ ~/tos</span> git:(<span class="y">main</span>) ls -lt</div>
+      <div><span class="g">✓</span> built in 842ms · no warnings</div>
+      <div><span class="c">→ ~/tos</span> git:(<span class="y">main</span>) ▌</div>
+    </div></div>
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none"><polygon points="36,0 64,0 100,100 0,100"/></svg>
+  </div>
+  <div class="region left" id="regL"><div class="zone"></div></div>
+  <div class="region right" id="regR"><div class="zone"></div></div>
+  <div class="cluster">
+    <div class="keys" id="keys"></div>
+    <form class="prompt" id="prompt"><span class="chev">›</span>
+      <input id="input" placeholder="Type a command…" autocomplete="off">
+      <button class="submit" type="submit" aria-label="Run">↑</button></form>
+  </div>
+</div>
+<div class="bar">
+  <div id="log">Drag in the blue or white region to loop chips — then try New generation both ways</div>
+  <div class="controls"><span>Prototype:</span>
+    <button id="zones" class="on">Zones: shown</button>
+    <button id="mode" class="on">Generation: push old → vanishing</button>
+    <button id="replay">Replay slide-in</button><button id="gen">New generation (cd src/)</button></div>
+</div>
+<script>
+const log=document.getElementById('log'),say=t=>log.textContent=t;
+const input=document.getElementById('input');
+// extra keys (settled design, abbreviated row)
+const keysEl=document.getElementById('keys');
+['ESC','TAB','CTRL','ALT','←','↑','↓','→','HOME','END','PGUP','PGDN','|','~','/','-','_','$']
+ .forEach(k=>{const b=document.createElement('button');b.type='button';b.className='key';b.textContent=k;
+   b.onclick=()=>say('→ Brain: '+k+' (raw key event)');keysEl.appendChild(b);});
+document.getElementById('prompt').addEventListener('submit',e=>{e.preventDefault();
+  if(input.value.trim()){say('→ Brain prompt_submit: "'+input.value.trim()+'"');input.value='';}});
+
+// ---- chip flow: source dot at corner, primary region, yellow overflow vanishing
+// toward the center overlap (the vanishing point). Drag in primary region loops.
+const SETS={
+ left:[['src/','dir'],['docs/','dir'],['face/','dir'],['Cargo.toml',''],['README.md',''],
+       ['tos.toml',''],['tests/','dir'],['scripts/','dir'],['.gitignore',''],['Makefile',''],
+       ['shell.nix',''],['LICENSE','']],
+ right:[['git status','act'],['cargo test','act'],['make check','act'],['git log','act'],
+        ['rg TODO','act'],['ls -lt','act'],['cd ..','act'],['git diff','act'],
+        ['cargo build','act'],['nix-shell','act'],['tree -L 2','act'],['htop','act']],
+ left2:[['brain/','dir'],['chips.rs',''],['placement.rs',''],['ipc.rs',''],['grid.rs',''],
+        ['auth.rs',''],['lib.rs',''],['main.rs',''],['config.rs',''],['session.rs','']]
+};
+function makeRegion(el,side,items){
+  const chips=items.map(([label,cls])=>{
+    const c=document.createElement('div');c.className='chip '+cls;c.textContent=label;
+    c.onclick=()=>{if(!drag.moved)say('chip "'+label+'" → types into the terminal');};
+    el.appendChild(c);return c;});
+  const R={el,side,chips,offset:0,vel:0,introStart:null,introDone:false,shift:0};
+  layout(R);return R;
+}
+// screen size determines rows/columns: fit as many rows as height allows,
+// columns flow from the source corner toward the vanishing overlap.
+function layout(R){
+  const h=R.el.clientHeight;
+  R.rows=Math.max(2,Math.floor(h/40));
+  // distribute chips across rows round-robin; each row is one stream
+  R.rowItems=Array.from({length:R.rows},()=>[]);
+  R.chips.forEach((c,i)=>R.rowItems[i%R.rows].push(c));
+  const ctx=document.createElement('canvas').getContext('2d');
+  ctx.font='600 12.5px ui-sans-system,system-ui,sans-serif';
+  R.chips.forEach(c=>{if(!c._ghost){const g=c.cloneNode(true);g._ghostOf=c;c._ghost=g;R.el.appendChild(g);}c._w=Math.ceil(ctx.measureText(c.textContent).width)+26; c.style.width=c._w+'px'; c.style.justifyContent='center';});
+  R.rowLen=R.rowItems.map(items=>items.reduce((a,c)=>a+c._w+8,0));
+  // slide-in starts with the whole stream off the edge: shift by the full
+  // row span, so no chip is visible until it crosses the edge
+  R.introShift=Math.max(...R.rowLen)+16;
+  paint(R);
+}
+const INTRO_MS=1150;
+function introShiftNow(R,now){
+  if(R.introDone)return 0;
+  if(R.introStart==null)return R.introShift; // waiting to be seen: fully off-edge
+  const p=Math.min(1,(now-R.introStart)/INTRO_MS);
+  if(p>=1){R.introDone=true;R.offset=0;return 0;}
+  const eased=1-Math.pow(1-p,3); // fast entry, gentle settle
+  return R.introShift*(1-eased);
+}
+function startIntro(R){R.introDone=false;R.introStart=performance.now();R.vel=0;paint(R);}
+function paint(R){
+  const w=R.el.clientWidth;
+  R.shift=introShiftNow(R,performance.now());
+  R.rowItems.forEach((items,row)=>{
+    const span=R.rowLen[row]; // uniform 8px gap, including across the wrap
+    let acc=0;
+    items.forEach(c=>{
+      const cw=c._w||c.offsetWidth||90;
+      // during slide-in the whole stream travels as one train from off the
+      // edge (uniform gap preserved); after, the infinite loop takes over
+      let x; if(!R.introDone){x=acc-R.shift;}else{x=(acc+R.offset)%span; if(x<0)x+=span;}
+      [x,x-span].forEach((xx,k)=>{
+        const el=k===0?c:c._ghost; if(!el)return;
+        el.style.width=cw+'px';
+        const px=R.side==='left'?xx:w-xx-cw;
+        const y0=w*0.50,y1=w*0.84,lead=xx+cw;
+        const vanish=Math.min(1,Math.max(0,(lead-y0)/(y1-y0)));
+        el.style.transform='translate3d('+Math.round(px)+'px,'+(8+row*40)+'px,0)';
+        el.style.opacity='1';el.style.filter='none';
+        const solidPct=Math.max(0,Math.min(100,(y0-xx)/cw*100));
+        const gonePct=Math.max(0,Math.min(100,(y1-xx)/cw*100));
+        const dir=R.side==='left'?'to right':'to left';
+        const mask='linear-gradient('+dir+', #000 '+solidPct.toFixed(1)+'%, transparent '+gonePct.toFixed(1)+'%)';
+        el.style.webkitMaskImage=mask;el.style.maskImage=mask;
+        el.style.visibility=(xx>=y1||lead<=0)?'hidden':'visible';
+        el.style.pointerEvents=(k===0&&vanish<=0.6)?'auto':'none';
+        el.style.zIndex=String(10-row);
+      });
+      acc+=cw+8;
+    });
+  });
+}
+function colPad(R){return R.colW*1.2;}
+const drag={region:null,startX:0,startOff:0,moved:false,lastX:0,lastT:0};
+function bindDrag(R){
+  R.el.addEventListener('pointerdown',e=>{
+    // only primary region starts a drag; overflow (yellow) does not
+    const r=R.el.getBoundingClientRect(),fx=(e.clientX-r.left)/r.width;
+    const inPrimary=R.side==='left'?fx<0.55:fx>0.45;
+    if(!inPrimary){say('overflow zone — drags start in the primary region');return;}
+    if(!R.introDone){R.offset=-R.shift;R.introDone=true;} // grab the stream where it is
+    drag.region=R;drag.startX=e.clientX;drag.startOff=R.offset;drag.moved=false;
+    drag.lastX=e.clientX;drag.lastT=performance.now();R.vel=0;
+    R.el.setPointerCapture(e.pointerId);});
+  R.el.addEventListener('pointermove',e=>{
+    if(drag.region!==R)return;
+    const dx=e.clientX-drag.startX;
+    if(Math.abs(dx)>4)drag.moved=true;
+    R.offset=drag.startOff+(R.side==='left'?dx:-dx);
+    const now=performance.now(),dt=Math.max(1,now-drag.lastT);
+    R.vel=(e.clientX-drag.lastX)/dt*16*(R.side==='left'?1:-1);
+    drag.lastX=e.clientX;drag.lastT=now;paint(R);});
+  const end=()=>{if(drag.region===R)drag.region=null;};
+  R.el.addEventListener('pointerup',end);R.el.addEventListener('pointercancel',end);
+}
+const RL=makeRegion(document.getElementById('regL'),'left',SETS.left);
+const RR=makeRegion(document.getElementById('regR'),'right',SETS.right);
+bindDrag(RL);bindDrag(RR);
+// momentum + infinite loop
+(function tick(){
+  [RL,RR].forEach(R=>{
+    if(drag.region!==R&&!R.introDone&&R.introStart!=null)paint(R);
+    else if(drag.region!==R&&Math.abs(R.vel)>0.05){R.offset+=R.vel;R.vel*=0.94;paint(R);}});
+  requestAnimationFrame(tick);})();
+// don't burn the slide-in before the card is on screen
+if('IntersectionObserver' in window){
+  const io=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting)){
+    [RL,RR].forEach(R=>{if(!R.introDone&&R.introStart==null)startIntro(R);});io.disconnect();}},
+    {threshold:0.35});
+  io.observe(document.getElementById('stage'));
+}else{[RL,RR].forEach(startIntro);}
+addEventListener('resize',()=>{layout(RL);layout(RR);});
+requestAnimationFrame(()=>requestAnimationFrame(()=>{layout(RL);layout(RR);}));
+const zonesBtn=document.getElementById('zones');
+zonesBtn.onclick=()=>{
+  const show=document.querySelector('.zone').style.display!=='none';
+  document.querySelectorAll('.zone').forEach(z=>z.style.display=show?'none':'');
+  zonesBtn.textContent='Zones: '+(show?'hidden':'shown');
+  zonesBtn.classList.toggle('on',!show);};
+let gen2=false,genMode='push';
+const modeBtn=document.getElementById('mode');
+modeBtn.onclick=()=>{
+  genMode=genMode==='push'?'replace':'push';
+  modeBtn.textContent=genMode==='push'?'Generation: push old → vanishing':'Generation: replace at source';
+  say(genMode==='push'?'Push: old set dissolves into the vanishing point as the new set issues from the corner'
+                      :'Replace: old set is gone instantly, new set appears at the source');};
+function parseT(t){const m=/translate\(([-\d.]+)px,([-\d.]+)px\) scale\(([-\d.]+)\)/.exec(t);
+  return m?{x:+m[1],y:+m[2],s:+m[3]}:{x:0,y:0,s:1};}
+document.getElementById('gen').onclick=()=>{
+  gen2=!gen2;
+  const items=gen2?SETS.left2:SETS.left;
+  const label=gen2?'cd src/':'cd ..';
+  if(genMode==='push'){
+    // ghosts of the old set travel inward and dissolve individually
+    const w=RL.el.clientWidth;
+    RL.chips.forEach(c=>{
+      if(c.style.visibility==='hidden')return;
+      const g=c.cloneNode(true),t=parseT(c.style.transform);
+      g.style.transition='none';g.style.pointerEvents='none';RL.el.appendChild(g);
+      requestAnimationFrame(()=>{g.style.transition='transform .7s ease-in,opacity .7s ease-in,filter .7s ease-in';
+        g.style.transform='translate('+(t.x+w*0.40)+'px,'+t.y+'px) scale('+(t.s*0.45)+')';
+        g.style.opacity='0';g.style.filter='blur(7px) saturate(.2)';});
+      setTimeout(()=>g.remove(),760);});
+  }
+  RL.chips.forEach(c=>{if(c._ghost)c._ghost.remove();c.remove();});
+  RL.chips=items.map(([lab,cls])=>{
+    const c=document.createElement('div');c.className='chip '+cls;c.textContent=lab;
+    c.onclick=()=>{if(!drag.moved)say('chip "'+lab+'" → types into the terminal');};
+    RL.el.appendChild(c);return c;});
+  RL.offset=0;RL.vel=0;layout(RL);
+  if(genMode==='push'){
+    // new set slides in from the edge as one stream, uniform gap intact
+    startIntro(RL);
+    say('New generation ('+label+'): old set pushed into the vanishing point, new set slides in from the edge');
+  }else{
+    RL.introDone=true;RL.introStart=null;paint(RL);
+    say('New generation ('+label+'): replaced at the source, no travel');
+  }};
+document.getElementById('replay').onclick=()=>{
+  [RL,RR].forEach(startIntro);
+  say('Replaying: chips slide in from the edges');};
+</script></body></html>

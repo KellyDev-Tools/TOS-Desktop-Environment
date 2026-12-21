@@ -2,7 +2,10 @@
 
 **Purpose:** This document is the single source of truth for the architecture and visual design of **TOS** (**Terminal On Steroids**). It defines system structure, process boundaries, IPC contracts, the visual hierarchy, rendering model, input abstraction, security, and all platform behaviour. The terminal and command line are the absolute centre of every design decision. All features exist to augment the terminal, never to bypass it.
 
-**Version:** 0.1.8
+**Version:** 0.1.9
+
+> **Spec 0.1.9 — 2026-12-19:** The prompt layer is defined slim and a fourth surface joins the three. §7.1 gains a governing clarification: one command field, submit, dismiss — no mode selector, mic, or indicator hints while the SEARCH/AI and voice providers are parked (they remain future goals, not deletions) — and the **extra-keys layer** (Visual Design §5.6) carries the keys touchscreen keyboards lack as a sliding row sending raw key events to the Brain under §26.3, docking above the virtual keyboard when it is open. Visual Design §5.7 defines chip-flow motion (rows-only edge-sliding streams, portion-wise vanishing, infinite-loop drag); chip population and generations (§7.7) are unchanged, as is the three-stream protocol — extra keys travel as raw key events on the terminal stream. Decided by Timothy 2026-12-19 from tappable mockups. The 0.1.8 text is preserved in git history.
+>
 
 > **Spec 0.1.8 — 2026-12-13:** Phase 3 closes. The placement proof passed on device (host launch and server-display via waypipe, against a container Brain), and the prominence experiment settles: `glyph` is the default, chosen by Timothy from use — the choice stays visible and correctable without asking per launch. §26.4 also records what the proof required: a submission may name an app by its `Exec` binary name, not only by desktop-entry id or display name (people type `nautilus`, not `org.gnome.Nautilus`), and the face shell may pass extra waypipe arguments (`TOS_WAYPIPE_ARGS`, e.g. `--no-gpu`) alongside the target. The 0.1.7 text is preserved in git history.
 >
@@ -1168,6 +1171,8 @@ When the user zooms into a sector, the System Output Area is replaced by the sec
 The Bottom Bezel Segment houses the Persistent Unified Prompt. Visible across all levels and modes. **Strictly static — no configurable slots.**
 
 > **0.1.1 clarification:** In the ambient layer (Direction Update), the prompt is an **independent overlay surface**, summoned and dismissed on demand — it is not housed in, or docked to, the bezel or the terminal. The bezel-housed assembly described in this section is the standalone framing; the mode selector and input travel with the overlay. See the Spec 0.1.1 note at the front of this document.
+>
+> **Clarification (2026-12-19):** the prompt layer is defined slim — one command field, submit, dismiss, nothing below it (Visual Design §5.6). The Universal Mode Selector and mic/stop controls below describe the standalone framing; in the ambient layer they are not present while the SEARCH/AI and voice providers are parked, and no indicator hints sit beneath the prompt. Search, AI and voice remain future goals on the Vision ledger; the slim prompt is the present definition and evolves when their providers revive. A fourth surface joins the three: the **extra-keys layer** (Visual Design §5.6), a sliding row of keys touchscreen keyboards lack, with latch modifiers, sending raw key events to the Brain under §26.3 and docking above the virtual keyboard when it is open (prompt above the keys; keys above the prompt when it is closed). Chip-flow motion is Visual Design §5.7; chip population and generations (§7.7) are unchanged.
 
 - **Left Section (Origin):** Universal Mode Selector (CMD, SEARCH, AI). An integral part of the prompt assembly, not a dockable module.
 - **Center Section:** The input field. Always reflects the current staged command across all interaction modes.

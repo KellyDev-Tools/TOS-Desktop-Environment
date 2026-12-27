@@ -267,6 +267,8 @@ Done when (per step, in order):
 - [ ] Brain hot paths contain no unhandled panic paths found by audit; CI stays green throughout
 - [ ] A fresh machine can be set up from the single packaging target plus the setup docs
 
+**Status (2026-12-13): step 1 built, awaiting on-device proof.** Per-surface window identity landed in the ambient face (app id + window title, unit-tested beside the layer-shell namespaces), and the restacker extension lives in `face-ambient-linux/gnome-shell-extension/` — background below windows on every workspace, chips above at the top edge without keyboard focus, prompt above all while visible with focus returned on dismiss. It renders nothing and connects to no Brain. GNOME runtime behaviour cannot be proven in CI; the step's done-when box checks when the slice behaviour passes on a real GNOME session. Steps 2a–5 not started; nothing runs in parallel.
+
 Still parked after this phase unless a step explicitly revives it: priorityd, loggerd (as a daemon), heuristicd, marketplaced, tos-signer, and the ZAYA1-8B module. (The Android face is no longer parked wholesale: the Flutter terminal+chips face shipped in Phase 3's window, and step 2 widens it.) The module system and services registry stay in tos-common so any of them *can* return without core surgery.
 
 ## Phase 5 — XR: a protected slot, not a promise

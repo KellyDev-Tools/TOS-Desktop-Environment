@@ -1,0 +1,283 @@
+// TOS Ambient — GNOME Shell restacker.
+//
+// Mutter does not implement wlr-layer-shell, so on GNOME the three
+// ambient-face windows arrive as ordinary toplevels. This extension
+// is a thin host adapter: it only places those existing windows —
+// background below everything, chips above at the top edge, prompt
+// above all while visible. It renders nothing, connects to no
+// Brain, and knows nothing about chip content. The face itself is
+// the same Svelte UI every other host shows.
+//
+// Identity contract (face-ambient-linux/src/surfaces.rs): all three
+// windows carry app id `net.kellydev.tos.face.ambient`; the surface
+// is the window title — `tos-background`, `tos-chips`, `tos-prompt`.
+
+import Meta from 'gi://Meta';
+import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+const APP_ID = 'net.kellydev.tos.face.ambient';
+const CHIPS_HEIGHT = 156;
+
+const SURFACES = {
+    'tos-background': 'background',
+    'tos-chips': 'chips',
+    'tos-prompt': 'prompt',
+};
+
+export default class TosAmbientExtension extends Extension {
+    enable() {
+        // MetaWindow -> {surface, priorAbove, priorSticky, signals}
+        this._windows = new Map();
+        // MetaWindow -> [signal ids]: windows not yet identifiable.
+        // Identity (wm-class, title) can arrive after window-created,
+        // so candidates are tracked from creation and adoption is
+        // retried whenever identity changes.
+        this._candidates = new Map();
+        this._signals = [];
+        this._lastFocused = null;
+        this._lastFocusedSignal = 0;
+        this._promptVisible = false;
+
+        const display = global.display;
+        this._connect(display, 'window-created', (_d, win) => this._track(win));
+        this._connect(display, 'restacked', () => this._restack());
+        this._connect(display, 'notify::focus-window', () => this._onFocusChanged());
+        this._connect(Main.layoutManager, 'monitors-changed', () => this._relayout());
+
+        // Adopt windows that already exist (extension enabled after
+        // the face started, or re-enabled).
+        for (const actor of global.get_window_actors()) {
+            const win = actor.get_meta_window();
+            if (win)
+                this._track(win);
+        }
+    }
+
+    disable() {
+        for (const [obj, id] of this._signals)
+            obj.disconnect(id);
+        this._signals = [];
+        for (const [win, ids] of this._candidates) {
+            for (const id of ids)
+                win.disconnect(id);
+        }
+        this._candidates.clear();
+        for (const [win, record] of this._windows) {
+            for (const [obj, id] of record.signals)
+                obj.disconnect(id);
+            // Restore the stacking state the window had before
+            // adoption; disabling must not undo state that predates us.
+            if (!record.priorAbove)
+                win.unmake_above();
+            if (!record.priorSticky)
+                win.unstick();
+        }
+        this._windows.clear();
+        this._setLastFocused(null);
+        this._promptVisible = false;
+    }
+
+    _connect(obj, signal, handler) {
+        this._signals.push([obj, obj.connect(signal, handler)]);
+    }
+
+    _surfaceOf(win) {
+        if (win.get_wm_class() !== APP_ID)
+            return null;
+        return SURFACES[win.get_title()] ?? null;
+    }
+
+    // Track a window from creation, before classification: subscribe
+    // to identity changes first, then try to adopt. A window whose
+    // title or wm-class is not populated yet stays a candidate and
+    // is retried when either arrives; temporary listeners are
+    // disconnected on adoption or unmanaged.
+    _track(win) {
+        if (this._windows.has(win) || this._candidates.has(win))
+            return;
+        const ids = [
+            win.connect('notify::title', () => this._adopt(win)),
+            win.connect('notify::wm-class', () => this._adopt(win)),
+            win.connect('unmanaged', () => this._forgetCandidate(win)),
+        ];
+        this._candidates.set(win, ids);
+        this._adopt(win);
+    }
+
+    _forgetCandidate(win) {
+        const ids = this._candidates.get(win);
+        if (!ids)
+            return;
+        this._candidates.delete(win);
+        for (const id of ids)
+            win.disconnect(id);
+    }
+
+    _adopt(win) {
+        if (this._windows.has(win))
+            return;
+        const surface = this._surfaceOf(win);
+        if (!surface)
+            return; // stays a candidate; identity may still arrive
+        this._forgetCandidate(win);
+        const record = {
+            surface,
+            priorAbove: win.is_above(),
+            priorSticky: win.is_on_all_workspaces(),
+            signals: [],
+        };
+        this._windows.set(win, record);
+        const connect = (obj, signal, handler) =>
+            record.signals.push([obj, obj.connect(signal, handler)]);
+        connect(win, 'unmanaged', () => this._forget(win));
+        // Geometry follows the window's monitor: relayout when the
+        // window is reassigned, not only on global monitor changes.
+        // Placement never activates, so this cannot steal focus.
+        connect(win, 'notify::monitor', () => this._place(win, surface));
+        if (surface === 'prompt') {
+            // The compositor actor may not exist yet at adoption;
+            // the window's own shown/hidden signals cover that gap.
+            // Both paths funnel into one deduped visibility handler.
+            connect(win, 'shown', () => this._onPromptVisibility(win, true));
+            connect(win, 'hidden', () => this._onPromptVisibility(win, false));
+            const actor = win.get_compositor_private();
+            if (actor) {
+                connect(actor, 'notify::visible', () =>
+                    this._onPromptVisibility(win, actor.visible));
+            }
+            this._place(win, surface);
+            if (win.get_compositor_private()?.visible)
+                this._onPromptVisibility(win, true);
+            return;
+        }
+        this._place(win, surface);
+    }
+
+    _forget(win) {
+        const record = this._windows.get(win);
+        if (!record)
+            return;
+        this._windows.delete(win);
+        for (const [obj, id] of record.signals)
+            obj.disconnect(id);
+        if (record.surface === 'prompt')
+            this._promptVisible = false;
+    }
+
+    _monitorGeometry(win) {
+        const index = win.get_monitor();
+        return global.display.get_monitor_geometry(index >= 0 ? index : 0);
+    }
+
+    // Geometry and stacking only. Activation belongs to summon and
+    // dismiss; relayout (monitor changes, reassignment) must never
+    // take keyboard focus.
+    _place(win, surface) {
+        const geo = this._monitorGeometry(win);
+        win.stick(); // every workspace, like a layer surface
+        if (surface === 'background') {
+            win.unmake_above();
+            win.move_resize_frame(false, geo.x, geo.y, geo.width, geo.height);
+            this._sinkBackground(win);
+        } else if (surface === 'chips') {
+            win.make_above();
+            win.move_resize_frame(false, geo.x, geo.y, geo.width, CHIPS_HEIGHT);
+        } else if (surface === 'prompt') {
+            win.make_above();
+            win.move_resize_frame(false, geo.x, geo.y, geo.width, geo.height);
+            if (this._promptVisible)
+                win.raise();
+        }
+    }
+
+    // Keep the background actor at the bottom of the window group:
+    // above the wallpaper, below every normal window.
+    _sinkBackground(win) {
+        const actor = win.get_compositor_private();
+        if (actor && actor.get_parent() === global.window_group)
+            global.window_group.set_child_below_sibling(actor, null);
+    }
+
+    _restack() {
+        for (const [win, record] of this._windows) {
+            if (record.surface === 'background')
+                this._sinkBackground(win);
+            else if (record.surface === 'chips')
+                win.raise();
+            else if (record.surface === 'prompt' && this._promptVisible)
+                win.raise();
+        }
+    }
+
+    _relayout() {
+        for (const [win, record] of this._windows)
+            this._place(win, record.surface);
+    }
+
+    _setLastFocused(win) {
+        if (this._lastFocused === win)
+            return;
+        if (this._lastFocused && this._lastFocusedSignal)
+            this._lastFocused.disconnect(this._lastFocusedSignal);
+        this._lastFocused = win;
+        this._lastFocusedSignal = win
+            ? win.connect('unmanaged', () => this._setLastFocused(null))
+            : 0;
+    }
+
+    // Activate the window focus should return to. The saved window
+    // is cleared on unmanaged, but validate anyway and fall back to
+    // the most recent normal window that is not one of ours.
+    _returnFocus() {
+        let target = this._lastFocused;
+        if (target && !target.get_compositor_private()) {
+            this._setLastFocused(null);
+            target = null;
+        }
+        if (!target) {
+            const tabList = global.display.get_tab_list(Meta.TabList.NORMAL, null);
+            target = tabList.find(win => !this._windows.has(win)) ?? null;
+        }
+        if (target)
+            target.activate(global.get_current_time());
+    }
+
+    _onFocusChanged() {
+        const focused = global.display.focus_window;
+        if (!focused)
+            return;
+        const record = this._windows.get(focused);
+        if (!record) {
+            this._setLastFocused(focused);
+            return;
+        }
+        // Background and chips never hold keyboard focus; hand it
+        // straight back. The prompt legitimately holds it while
+        // summoned.
+        if (record.surface !== 'prompt' && this._lastFocused !== focused)
+            this._returnFocus();
+    }
+
+    _onPromptVisibility(win, visible) {
+        if (visible === this._promptVisible)
+            return;
+        this._promptVisible = visible;
+        if (visible)
+            this._summonPrompt(win);
+        else
+            this._dismissPrompt();
+    }
+
+    _summonPrompt(win) {
+        const focused = global.display.focus_window;
+        if (focused && !this._windows.has(focused))
+            this._setLastFocused(focused);
+        win.raise();
+        win.activate(global.get_current_time());
+    }
+
+    _dismissPrompt() {
+        this._returnFocus();
+    }
+}

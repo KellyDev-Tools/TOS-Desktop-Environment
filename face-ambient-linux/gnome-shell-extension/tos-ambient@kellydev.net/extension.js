@@ -76,8 +76,13 @@ export default class TosAmbientExtension extends Extension {
             for (const [obj, id] of record.signals)
                 obj.disconnect(id);
             // Restore the stacking state the window had before
-            // adoption; disabling must not undo state that predates us.
-            if (!record.priorAbove)
+            // adoption, both ways: placement unmakes above for the
+            // background and makes it for chips/prompt, so a window
+            // that was above before adoption must be made above
+            // again. Disabling must not undo state that predates us.
+            if (record.priorAbove)
+                win.make_above();
+            else
                 win.unmake_above();
             if (!record.priorSticky)
                 win.unstick();
@@ -170,8 +175,15 @@ export default class TosAmbientExtension extends Extension {
         this._windows.delete(win);
         for (const [obj, id] of record.signals)
             obj.disconnect(id);
-        if (record.surface === 'prompt')
+        if (record.surface === 'prompt' && this._promptVisible) {
+            // Prompt destroyed while visible: treat as dismissal.
+            // Return focus to the saved window (validated, with
+            // fallback) before clearing it, so focus is not left
+            // stranded on a destroyed window.
             this._promptVisible = false;
+            this._returnFocus();
+            this._setLastFocused(null);
+        }
     }
 
     _monitorGeometry(win) {

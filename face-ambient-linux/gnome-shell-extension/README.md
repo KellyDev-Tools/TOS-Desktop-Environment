@@ -60,9 +60,14 @@ checks pass.
 
 ## Status
 
-Built and syntax-checked in CI-less conditions; **GNOME runtime
-behaviour is verified on the maintainer's NixOS host**, not in
-this repo's test suite. The checks that decide whether this feels
+Built and syntax-checked in CI-less conditions. An earlier
+on-device proof was attempted on the maintainer's NixOS host and
+hit difficulties (which led to the slim-prompt/extra-keys/chip-flow
+redesign); the fixes found there are incorporated. **Runtime
+verification of the current revision is still pending** — an
+acceptance run on a real GNOME session is required before this is
+treated as verified, and it is not covered by this repo's test
+suite. The checks that decide whether this feels
 ambient: background under windows but above wallpaper, chips
 glanceable and clickable without stealing focus, prompt
 summon → type → dismiss with focus returned, overview/alt-tab

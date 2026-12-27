@@ -53,7 +53,7 @@ extension and are unaffected.
 
 ## Supported versions
 
-GNOME Shell 45–50 (ESM extension style), as declared in
+GNOME Shell 45–51 (ESM extension style), as declared in
 `metadata.json`. Shell extension APIs churn every release; when a
 new GNOME lands, bump `shell-version` only after the on-device
 checks pass.

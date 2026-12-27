@@ -41,6 +41,15 @@ export default class TosAmbientExtension extends Extension {
 
         const display = global.display;
         this._connect(display, 'window-created', (_d, win) => this._track(win));
+        // On Wayland, app_id and title can arrive at map time, after
+        // window-created (on-device proof finding). Retry tracking
+        // when a window maps; _track is idempotent for adopted and
+        // already-candidate windows.
+        this._connect(global.window_manager, 'map', (_wm, actor) => {
+            const win = actor?.get_meta_window();
+            if (win)
+                this._track(win);
+        });
         this._connect(display, 'restacked', () => this._restack());
         this._connect(display, 'notify::focus-window', () => this._onFocusChanged());
         this._connect(Main.layoutManager, 'monitors-changed', () => this._relayout());
@@ -191,11 +200,18 @@ export default class TosAmbientExtension extends Extension {
         }
     }
 
-    // Keep the background actor at the bottom of the window group:
-    // above the wallpaper, below every normal window.
+    // Keep the background actor immediately above the desktop
+    // wallpaper (_backgroundGroup) and below every normal window.
+    // Sinking to the very bottom of the window group can put it
+    // under the wallpaper (on-device proof finding).
     _sinkBackground(win) {
         const actor = win.get_compositor_private();
-        if (actor && actor.get_parent() === global.window_group)
+        if (!actor || actor.get_parent() !== global.window_group)
+            return;
+        const bg = Main.layoutManager._backgroundGroup;
+        if (bg && bg.get_parent() === global.window_group)
+            global.window_group.set_child_above_sibling(actor, bg);
+        else
             global.window_group.set_child_below_sibling(actor, null);
     }
 

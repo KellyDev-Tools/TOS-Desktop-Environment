@@ -23,14 +23,42 @@ Summon/dismiss is unchanged: bind a hotkey to
 
 ## Install
 
+Use the install script — it is idempotent, so re-run it after
+every pull:
+
 ```sh
-mkdir -p ~/.local/share/gnome-shell/extensions
-cp -r tos-ambient@kellydev.net ~/.local/share/gnome-shell/extensions/
-gnome-extensions enable tos-ambient@kellydev.net
+./install.sh            # sync extension, enable, patch face unit
+./install.sh --dry-run  # show what would happen, change nothing
+./install.sh --start    # also start/restart the face unit
 ```
 
-On Wayland, log out and back in after first installing so GNOME
-Shell picks the extension up, then enable it.
+It copies `extension.js` + `metadata.json` into
+`~/.local/share/gnome-shell/extensions/tos-ambient@kellydev.net/`
+(reporting when the installed copy was stale), enables the
+extension, and patches `tos-face-ambient.service` (with a `.bak`
+backup) to bind to `graphical-session.target`.
+
+Two silent-failure pitfalls it exists to prevent, both hit on
+device:
+
+- **Stale installed extension.** GNOME runs the installed copy,
+  not the checkout. Updating the repo without re-copying leaves
+  old code running and makes proof results meaningless. The
+  script diffs installed vs checkout and reports staleness.
+- **`ConditionEnvironment=WAYLAND_DISPLAY` login race.** At login
+  the user manager may not have `WAYLAND_DISPLAY` imported yet
+  when the target starts, so a unit gated on it is skipped
+  silently — no failure, face just never appears; a manual
+  restart later works, which makes it look intermittent. The
+  script removes the condition and binds the unit with
+  `After=`/`PartOf=`/`WantedBy=graphical-session.target`
+  (plus `Requires=` on the Brain and face UI units) instead.
+
+On Wayland, GNOME Shell may keep running the old extension code
+until you log out and back in after an update. Verify with
+`gnome-extensions info tos-ambient@kellydev.net` (state ACTIVE)
+and confirm the face surfaces appear after login without a manual
+restart.
 
 **NixOS (declarative):** package this directory as a
 `gnomeExtensions`-style derivation (or copy it into

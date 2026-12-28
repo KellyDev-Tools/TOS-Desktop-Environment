@@ -108,6 +108,14 @@ on-device proof was attempted on the maintainer's NixOS host and
 hit difficulties (which led to the slim-prompt/extra-keys/chip-flow
 redesign); the fixes found there are incorporated. **Runtime
 verification of the current revision is still pending** — an
+acceptance run on 2026-12-28 found prompt adoption throwing on a
+nonexistent MetaWindow `hidden` signal (MetaWindow has no
+shown/hidden signals), which aborted placement and could leave
+other surfaces unadopted; visibility now derives from the actor's
+mapped+visible state and adoption is failure-isolated per window.
+Re-proof: `make install-gnome`, log out/in (Wayland Shell caches
+extension code), then prompt summon/dismiss/focus-return and chips
+above windows. An
 acceptance run on a real GNOME session is required before this is
 treated as verified, and it is not covered by this repo's test
 suite. The checks that decide whether this feels

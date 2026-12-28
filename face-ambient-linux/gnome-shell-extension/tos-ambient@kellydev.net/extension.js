@@ -40,15 +40,30 @@ export default class TosAmbientExtension extends Extension {
         this._promptVisible = false;
 
         const display = global.display;
-        this._connect(display, 'window-created', (_d, win) => this._track(win));
+        this._connect(display, 'window-created', (_d, win) => this._trackSafe(win));
         // On Wayland, app_id and title can arrive at map time, after
         // window-created (on-device proof finding). Retry tracking
         // when a window maps; _track is idempotent for adopted and
         // already-candidate windows.
         this._connect(global.window_manager, 'map', (_wm, actor) => {
             const win = actor?.get_meta_window();
-            if (win)
-                this._track(win);
+            if (!win)
+                return;
+            this._trackSafe(win);
+            // Prompt summon maps its window; the actor may only
+            // exist now, so wire visibility and sync from mapped
+            // state here as well as from actor notifications.
+            const record = this._windows.get(win);
+            if (record?.surface === 'prompt') {
+                this._wirePromptActor(win, record);
+                this._syncPromptVisibility(win);
+            }
+        });
+        this._connect(global.window_manager, 'destroy', (_wm, actor) => {
+            const win = actor?.get_meta_window();
+            const record = win ? this._windows.get(win) : null;
+            if (record?.surface === 'prompt')
+                this._onPromptVisibility(win, false);
         });
         this._connect(display, 'restacked', () => this._restack());
         this._connect(display, 'notify::focus-window', () => this._onFocusChanged());
@@ -59,7 +74,7 @@ export default class TosAmbientExtension extends Extension {
         for (const actor of global.get_window_actors()) {
             const win = actor.get_meta_window();
             if (win)
-                this._track(win);
+                this._trackSafe(win);
         }
     }
 
@@ -107,16 +122,37 @@ export default class TosAmbientExtension extends Extension {
     // title or wm-class is not populated yet stays a candidate and
     // is retried when either arrives; temporary listeners are
     // disconnected on adoption or unmanaged.
+    // Adoption of one surface must never abort the others: a
+    // failure adopting the prompt (on-device 2026-12-28: connecting
+    // a nonexistent MetaWindow signal threw inside _adopt) left
+    // chips/background unadopted when it happened in enable()'s
+    // loop. Isolate and log per window.
+    _trackSafe(win) {
+        try {
+            this._track(win);
+        } catch (e) {
+            console.error(`tos-ambient: adoption failed for ${win.get_title()}: ${e}`);
+        }
+    }
+
     _track(win) {
         if (this._windows.has(win) || this._candidates.has(win))
             return;
         const ids = [
-            win.connect('notify::title', () => this._adopt(win)),
-            win.connect('notify::wm-class', () => this._adopt(win)),
+            win.connect('notify::title', () => this._trackSafeAdopt(win)),
+            win.connect('notify::wm-class', () => this._trackSafeAdopt(win)),
             win.connect('unmanaged', () => this._forgetCandidate(win)),
         ];
         this._candidates.set(win, ids);
         this._adopt(win);
+    }
+
+    _trackSafeAdopt(win) {
+        try {
+            this._adopt(win);
+        } catch (e) {
+            console.error(`tos-ambient: adoption failed for ${win.get_title()}: ${e}`);
+        }
     }
 
     _forgetCandidate(win) {
@@ -149,23 +185,43 @@ export default class TosAmbientExtension extends Extension {
         // window is reassigned, not only on global monitor changes.
         // Placement never activates, so this cannot steal focus.
         connect(win, 'notify::monitor', () => this._place(win, surface));
-        if (surface === 'prompt') {
-            // The compositor actor may not exist yet at adoption;
-            // the window's own shown/hidden signals cover that gap.
-            // Both paths funnel into one deduped visibility handler.
-            connect(win, 'shown', () => this._onPromptVisibility(win, true));
-            connect(win, 'hidden', () => this._onPromptVisibility(win, false));
-            const actor = win.get_compositor_private();
-            if (actor) {
-                connect(actor, 'notify::visible', () =>
-                    this._onPromptVisibility(win, actor.visible));
-            }
-            this._place(win, surface);
-            if (win.get_compositor_private()?.visible)
-                this._onPromptVisibility(win, true);
-            return;
-        }
+        // Place first: visibility wiring must never be able to
+        // abort placement (it did on-device 2026-12-28).
         this._place(win, surface);
+        if (surface === 'prompt') {
+            // MetaWindow has no shown/hidden signals (connecting
+            // them throws on MetaWindowWayland). Visibility comes
+            // from the compositor actor's mapped+visible state,
+            // synced here, on actor notifications, and on
+            // window-manager map/destroy. An unmapped actor can
+            // read visible=true, so mapped is required — visible
+            // alone would swallow the first summon via dedupe.
+            this._wirePromptActor(win, record);
+            this._syncPromptVisibility(win);
+        }
+    }
+
+    _wirePromptActor(win, record) {
+        if (record.actorWired)
+            return;
+        const actor = win.get_compositor_private();
+        if (!actor)
+            return; // wired on map, when the actor exists
+        record.actorWired = true;
+        const connect = (obj, signal, handler) => {
+            try {
+                record.signals.push([obj, obj.connect(signal, handler)]);
+            } catch (e) {
+                console.error(`tos-ambient: prompt ${signal} connect failed: ${e}`);
+            }
+        };
+        connect(actor, 'notify::visible', () => this._syncPromptVisibility(win));
+        connect(actor, 'notify::mapped', () => this._syncPromptVisibility(win));
+    }
+
+    _syncPromptVisibility(win) {
+        const actor = win.get_compositor_private();
+        this._onPromptVisibility(win, !!(actor?.mapped && actor.visible));
     }
 
     _forget(win) {

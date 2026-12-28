@@ -55,15 +55,24 @@ export default class TosAmbientExtension extends Extension {
             // state here as well as from actor notifications.
             const record = this._windows.get(win);
             if (record?.surface === 'prompt') {
-                this._wirePromptActor(win, record);
-                this._syncPromptVisibility(win);
+                try {
+                    this._wirePromptActor(win, record);
+                    this._syncPromptVisibility(win);
+                } catch (e) {
+                    console.error(`tos-ambient: prompt map sync failed: ${e}`);
+                }
             }
         });
         this._connect(global.window_manager, 'destroy', (_wm, actor) => {
             const win = actor?.get_meta_window();
             const record = win ? this._windows.get(win) : null;
-            if (record?.surface === 'prompt')
-                this._onPromptVisibility(win, false);
+            if (record?.surface === 'prompt') {
+                try {
+                    this._onPromptVisibility(win, false);
+                } catch (e) {
+                    console.error(`tos-ambient: prompt destroy sync failed: ${e}`);
+                }
+            }
         });
         this._connect(display, 'restacked', () => this._restack());
         this._connect(display, 'notify::focus-window', () => this._onFocusChanged());
@@ -136,15 +145,34 @@ export default class TosAmbientExtension extends Extension {
     }
 
     _track(win) {
-        if (this._windows.has(win) || this._candidates.has(win))
+        if (this._windows.has(win))
             return;
-        const ids = [
-            win.connect('notify::title', () => this._trackSafeAdopt(win)),
-            win.connect('notify::wm-class', () => this._trackSafeAdopt(win)),
-            win.connect('unmanaged', () => this._forgetCandidate(win)),
-        ];
-        this._candidates.set(win, ids);
+        // A candidate whose adoption previously failed stays a
+        // candidate; tracking again (e.g. on map) retries adoption.
+        if (!this._candidates.has(win))
+            this._addCandidate(win);
         this._adopt(win);
+    }
+
+    // Register identity-retry listeners transactionally: if a
+    // connect throws, disconnect the ones already registered so
+    // no orphan listeners leak.
+    _addCandidate(win) {
+        const ids = [];
+        try {
+            ids.push(win.connect('notify::title', () => this._trackSafeAdopt(win)));
+            ids.push(win.connect('notify::wm-class', () => this._trackSafeAdopt(win)));
+            ids.push(win.connect('unmanaged', () => this._forgetCandidate(win)));
+        } catch (e) {
+            for (const id of ids) {
+                try {
+                    win.disconnect(id);
+                } catch (_ignored) {
+                }
+            }
+            throw e;
+        }
+        this._candidates.set(win, ids);
     }
 
     _trackSafeAdopt(win) {
@@ -164,40 +192,72 @@ export default class TosAmbientExtension extends Extension {
             win.disconnect(id);
     }
 
+    // Adoption is transactional: the record enters _windows before
+    // wiring/placement (handlers look it up there), so any failure
+    // after that point must roll back — disconnect signals already
+    // registered, remove the partial record, and restore candidate
+    // tracking. Without rollback the partial record blocks every
+    // retry (_windows.has(win)) and the surface stays unadopted
+    // until the extension restarts. Rollback does not retry
+    // synchronously; the next map or identity notification does,
+    // so a persistent failure cannot spin.
     _adopt(win) {
         if (this._windows.has(win))
             return;
         const surface = this._surfaceOf(win);
         if (!surface)
             return; // stays a candidate; identity may still arrive
-        this._forgetCandidate(win);
         const record = {
             surface,
             priorAbove: win.is_above(),
             priorSticky: win.is_on_all_workspaces(),
             signals: [],
         };
-        this._windows.set(win, record);
-        const connect = (obj, signal, handler) =>
-            record.signals.push([obj, obj.connect(signal, handler)]);
-        connect(win, 'unmanaged', () => this._forget(win));
-        // Geometry follows the window's monitor: relayout when the
-        // window is reassigned, not only on global monitor changes.
-        // Placement never activates, so this cannot steal focus.
-        connect(win, 'notify::monitor', () => this._place(win, surface));
-        // Place first: visibility wiring must never be able to
-        // abort placement (it did on-device 2026-12-28).
-        this._place(win, surface);
-        if (surface === 'prompt') {
-            // MetaWindow has no shown/hidden signals (connecting
-            // them throws on MetaWindowWayland). Visibility comes
-            // from the compositor actor's mapped+visible state,
-            // synced here, on actor notifications, and on
-            // window-manager map/destroy. An unmapped actor can
-            // read visible=true, so mapped is required — visible
-            // alone would swallow the first summon via dedupe.
-            this._wirePromptActor(win, record);
-            this._syncPromptVisibility(win);
+        try {
+            this._forgetCandidate(win);
+            this._windows.set(win, record);
+            const connect = (obj, signal, handler) =>
+                record.signals.push([obj, obj.connect(signal, handler)]);
+            connect(win, 'unmanaged', () => this._forget(win));
+            // Geometry follows the window's monitor: relayout when
+            // the window is reassigned, not only on global monitor
+            // changes. Placement never activates, so this cannot
+            // steal focus.
+            connect(win, 'notify::monitor', () => this._place(win, surface));
+            // Place first: visibility wiring must never be able to
+            // abort placement (it did on-device 2026-12-28).
+            this._place(win, surface);
+            if (surface === 'prompt') {
+                // MetaWindow has no shown/hidden signals
+                // (connecting them throws on MetaWindowWayland).
+                // Visibility comes from the compositor actor's
+                // mapped+visible state, synced here, on actor
+                // notifications, and on window-manager
+                // map/destroy. An unmapped actor can read
+                // visible=true, so mapped is required — visible
+                // alone would swallow the first summon via dedupe.
+                this._wirePromptActor(win, record);
+                this._syncPromptVisibility(win);
+            }
+        } catch (e) {
+            for (const [obj, id] of record.signals) {
+                try {
+                    obj.disconnect(id);
+                } catch (_ignored) {
+                }
+            }
+            record.signals = [];
+            this._windows.delete(win);
+            if (!this._candidates.has(win)) {
+                try {
+                    this._addCandidate(win);
+                } catch (candidateError) {
+                    console.error(
+                        `tos-ambient: candidate restore failed for ` +
+                        `${win.get_title()}: ${candidateError}`);
+                }
+            }
+            throw e;
         }
     }
 

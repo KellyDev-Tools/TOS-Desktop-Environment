@@ -42,12 +42,23 @@ install -Dm644 packaging/systemd-user/tos.target "$UNIT_DIR/tos.target"
 
 systemctl --user daemon-reload
 
+# Enable the face explicitly: its [Install] WantedBy includes
+# graphical-session.target, and that symlink is only created by
+# enabling the unit itself — enabling tos.target alone does not
+# create it, and tos.target (WantedBy=default.target) starts before
+# WAYLAND_DISPLAY is imported at login, so the face would be
+# skipped by its ConditionEnvironment and never appear.
+systemctl --user enable tos-face-ambient.service
+
 cat <<'EOF'
 
 Done. Start TOS (Brain, face UI server, and the ambient face) with
 one command — and enable it to start at every login:
 
     systemctl --user enable --now tos.target
+
+(The face unit was also enabled above so it starts with the
+graphical session, after WAYLAND_DISPLAY exists.)
 
 Stop everything with `systemctl --user stop tos.target`. Check on
 them with `systemctl --user status tos-brain tos-face-ui tos-face-ambient`

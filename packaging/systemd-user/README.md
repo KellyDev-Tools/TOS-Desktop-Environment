@@ -9,9 +9,12 @@ windows and apps; TOS haunts the edges.
 ## Install and start
 
 ```sh
-packaging/systemd-user/install.sh
+make install-user    # or: packaging/systemd-user/install.sh
 systemctl --user enable --now tos.target
 ```
+
+On GNOME, also `make install-gnome` for the Shell extension that
+restacks the face windows (Mutter has no layer-shell).
 
 The installer builds release binaries into `~/.local/bin`, the face
 UI into `~/.local/share/tos/face/`, and the units into
@@ -21,6 +24,13 @@ UI into `~/.local/share/tos/face/`, and the units into
 UI server, and the ambient face, and each is `PartOf` it — so
 `systemctl --user stop tos.target` stops all three, and enabling the
 target starts TOS at every login.
+
+One subtlety: `tos.target` is `WantedBy=default.target`, so it
+starts before `WAYLAND_DISPLAY` is imported into the user manager
+at login, and the face unit's `ConditionEnvironment=WAYLAND_DISPLAY`
+would skip it silently. The face unit is therefore also
+`WantedBy=graphical-session.target`, and the installer enables it
+explicitly so it starts once the graphical session exists.
 
 ## The units
 

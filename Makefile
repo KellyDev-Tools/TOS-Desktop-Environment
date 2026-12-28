@@ -24,7 +24,7 @@ TOS_FACE_PORT ?= 8080
         android-check android-build android-release android-install android-run clean-android android-test \
         android-flutter-generate android-flutter-build android-flutter-install android-flutter-run \
         pack-face-electron-win pack-face-electron-linux pack-face-electron-mac \
-        install uninstall restart-gdm package-deb package-rpm package-arch package-all
+        install uninstall install-user install-gnome restart-gdm package-deb package-rpm package-arch package-all
 
 # -----------------------------------------------------------------------------
 # 0. INFRASTRUCTURE & HOOKS
@@ -104,6 +104,8 @@ help:
 	@echo ""
 	@echo "\033[1;33mSystem Installation & Packaging:\033[0m"
 	@echo "  make install         Install TOS to the system (Default PREFIX=/usr/local)"
+	@echo "  make install-user    Install Brain + face as systemd user services (packaging/systemd-user)"
+	@echo "  make install-gnome   Sync + enable the GNOME Shell extension (GNOME hosts only)"
 	@echo "  make uninstall       Remove TOS from the system"
 	@echo "  make package-all     Build all distribution packages (deb, rpm, arch)"
 	@echo "  make package-deb     Build Debian/Ubuntu (.deb) package"
@@ -521,6 +523,18 @@ CARGO ?= cargo
 build-release:
 	@echo "[TOS] Building all components in Release Mode..."
 	$(CARGO) build --release -p tos-common -p tos-brain -p tos-settingsd -p tos-loggerd -p tos-marketplaced -p tos-priorityd -p tos-sessiond -p tos-heuristicd -p tos-searchd
+
+# User-service install: Brain, face UI, ambient face units.
+# Implementation lives in the packaging script; this target is the
+# documented entry point.
+install-user:
+	bash packaging/systemd-user/install.sh
+
+# GNOME host adapter: sync the restacker extension from the
+# checkout (GNOME runs the installed copy, so stale copies fail
+# silently) and enable it, with GNOME version preflight.
+install-gnome:
+	bash face-ambient-linux/gnome-shell-extension/install.sh
 
 install: build-release
 	@echo "[TOS] Installing System Components to $(PREFIX)..."

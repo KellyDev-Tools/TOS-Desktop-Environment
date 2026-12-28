@@ -23,36 +23,51 @@ Summon/dismiss is unchanged: bind a hotkey to
 
 ## Install
 
-Use the install script — it is idempotent, so re-run it after
-every pull:
+From the repo root (the Makefile is the command index):
 
 ```sh
-./install.sh            # sync extension, enable, patch face unit
-./install.sh --dry-run  # show what would happen, change nothing
-./install.sh --start    # also start/restart the face unit
+make install-user    # Brain + face UI + ambient face units
+make install-gnome   # this extension (GNOME hosts only)
 ```
 
-It copies `extension.js` + `metadata.json` into
+Or run the extension script directly — it is idempotent, so
+re-run it after every pull:
+
+```sh
+bash install.sh            # preflight, sync extension, enable
+bash install.sh --dry-run  # show what would happen, change nothing
+bash install.sh --start    # also restart tos-face-ambient.service
+bash install.sh --force    # install despite GNOME version check
+```
+
+Preflight checks before touching anything: GNOME Shell present,
+its major version inside `metadata.json`'s `shell-version` list
+(45–51; outside fails clearly unless `--force`), the
+`gnome-extensions` CLI present, session type (Wayland expected),
+and the extension directory writable. It then copies
+`extension.js` + `metadata.json` into
 `~/.local/share/gnome-shell/extensions/tos-ambient@kellydev.net/`
 (reporting when the installed copy was stale), enables the
-extension, and patches `tos-face-ambient.service` (with a `.bak`
-backup) to bind to `graphical-session.target`.
+extension, and verifies the installed copy matches the checkout.
+It does **not** touch systemd units — those are
+`packaging/systemd-user/`'s job (`make install-user`).
 
-Two silent-failure pitfalls it exists to prevent, both hit on
-device:
+Two silent-failure pitfalls, both hit on device:
 
 - **Stale installed extension.** GNOME runs the installed copy,
   not the checkout. Updating the repo without re-copying leaves
   old code running and makes proof results meaningless. The
   script diffs installed vs checkout and reports staleness.
-- **`ConditionEnvironment=WAYLAND_DISPLAY` login race.** At login
-  the user manager may not have `WAYLAND_DISPLAY` imported yet
-  when the target starts, so a unit gated on it is skipped
-  silently — no failure, face just never appears; a manual
-  restart later works, which makes it look intermittent. The
-  script removes the condition and binds the unit with
-  `After=`/`PartOf=`/`WantedBy=graphical-session.target`
-  (plus `Requires=` on the Brain and face UI units) instead.
+- **Face skipped at login.** `tos.target` is
+  `WantedBy=default.target` and starts before `WAYLAND_DISPLAY`
+  is imported into the user manager; the face unit's
+  `ConditionEnvironment=WAYLAND_DISPLAY` (deliberate: skip
+  cleanly from TTY/SSH) then skips it silently — no failure,
+  face just never appears, and a manual restart later works,
+  which makes it look intermittent. Fixed at the source: the
+  packaged face unit is `WantedBy=graphical-session.target`
+  (in addition to `tos.target`), and the packaging installer
+  enables it explicitly so that symlink exists.
 
 On Wayland, GNOME Shell may keep running the old extension code
 until you log out and back in after an update. Verify with

@@ -38,6 +38,7 @@ export default class TosAmbientExtension extends Extension {
         this._lastFocused = null;
         this._lastFocusedSignal = 0;
         this._promptVisible = false;
+        this._restacking = false;
 
         const display = global.display;
         this._connect(display, 'window-created', (_d, win) => this._trackSafe(win));
@@ -104,9 +105,9 @@ export default class TosAmbientExtension extends Extension {
             // background and makes it for chips/prompt, so a window
             // that was above before adoption must be made above
             // again. Disabling must not undo state that predates us.
-            if (record.priorAbove)
+            if (record.priorAbove && !win.is_above())
                 win.make_above();
-            else
+            else if (!record.priorAbove && win.is_above())
                 win.unmake_above();
             if (!record.priorSticky)
                 win.unstick();
@@ -309,48 +310,105 @@ export default class TosAmbientExtension extends Extension {
 
     // Geometry and stacking only. Activation belongs to summon and
     // dismiss; relayout (monitor changes, reassignment) must never
-    // take keyboard focus.
+    // take keyboard focus. Every operation is guarded on current
+    // state: an unconditional raise/move triggers 'restacked',
+    // whose handler raising again is a self-sustaining loop
+    // (on-device 2026-12-28: prompt card flickered on selection).
     _place(win, surface) {
         const geo = this._monitorGeometry(win);
-        win.stick(); // every workspace, like a layer surface
+        if (!win.is_on_all_workspaces())
+            win.stick(); // every workspace, like a layer surface
+        const height = surface === 'chips' ? CHIPS_HEIGHT : geo.height;
         if (surface === 'background') {
-            win.unmake_above();
-            win.move_resize_frame(false, geo.x, geo.y, geo.width, geo.height);
-            this._sinkBackground(win);
-        } else if (surface === 'chips') {
+            if (win.is_above())
+                win.unmake_above();
+        } else if (!win.is_above()) {
             win.make_above();
-            win.move_resize_frame(false, geo.x, geo.y, geo.width, CHIPS_HEIGHT);
-        } else if (surface === 'prompt') {
-            win.make_above();
-            win.move_resize_frame(false, geo.x, geo.y, geo.width, geo.height);
-            if (this._promptVisible)
-                win.raise();
         }
+        const frame = win.get_frame_rect();
+        if (frame.x !== geo.x || frame.y !== geo.y ||
+            frame.width !== geo.width || frame.height !== height)
+            win.move_resize_frame(false, geo.x, geo.y, geo.width, height);
+        if (surface === 'background')
+            this._sinkBackground(win);
+        else if (surface === 'prompt' && this._promptVisible)
+            this._raiseIfNeeded(win, true);
+    }
+
+    // Window actors in stacking order, bottom to top, as
+    // [actor, MetaWindow] pairs. Non-window children of the
+    // window group (wallpaper group, etc.) are skipped.
+    _stacking() {
+        const stack = [];
+        for (const actor of global.window_group.get_children()) {
+            const win = actor.get_meta_window?.();
+            if (win)
+                stack.push([actor, win]);
+        }
+        return stack;
+    }
+
+    // True when no window that matters is stacked above `win`.
+    // With topmost=false, other TOS surfaces above are fine
+    // (chips under the prompt); with topmost=true nothing may be
+    // above (the prompt while visible).
+    _isStackedCorrectly(win, topmost) {
+        const stack = this._stacking();
+        const index = stack.findIndex(([_actor, w]) => w === win);
+        if (index < 0)
+            return true; // not in the stack; nothing to raise
+        for (let i = index + 1; i < stack.length; i++) {
+            const above = stack[i][1];
+            if (topmost || !this._windows.has(above))
+                return false;
+        }
+        return true;
+    }
+
+    _raiseIfNeeded(win, topmost) {
+        if (!this._isStackedCorrectly(win, topmost))
+            win.raise();
     }
 
     // Keep the background actor immediately above the desktop
     // wallpaper (_backgroundGroup) and below every normal window.
     // Sinking to the very bottom of the window group can put it
-    // under the wallpaper (on-device proof finding).
+    // under the wallpaper (on-device proof finding). No-op when
+    // already in position, so 'restacked' cannot loop.
     _sinkBackground(win) {
         const actor = win.get_compositor_private();
         if (!actor || actor.get_parent() !== global.window_group)
             return;
+        const children = global.window_group.get_children();
+        const index = children.indexOf(actor);
         const bg = Main.layoutManager._backgroundGroup;
-        if (bg && bg.get_parent() === global.window_group)
-            global.window_group.set_child_above_sibling(actor, bg);
-        else
+        if (bg && bg.get_parent() === global.window_group) {
+            if (children[index - 1] !== bg)
+                global.window_group.set_child_above_sibling(actor, bg);
+        } else if (index !== 0) {
             global.window_group.set_child_below_sibling(actor, null);
+        }
     }
 
+    // Respond to stacking changes only when our surfaces are
+    // actually out of position. Raising unconditionally here
+    // re-triggers 'restacked', which raises again — the flicker
+    // loop. The reentrancy guard covers synchronous re-entry.
     _restack() {
-        for (const [win, record] of this._windows) {
-            if (record.surface === 'background')
-                this._sinkBackground(win);
-            else if (record.surface === 'chips')
-                win.raise();
-            else if (record.surface === 'prompt' && this._promptVisible)
-                win.raise();
+        if (this._restacking)
+            return;
+        this._restacking = true;
+        try {
+            for (const [win, record] of this._windows) {
+                if (record.surface === 'background')
+                    this._sinkBackground(win);
+                else if (record.surface === 'chips')
+                    this._raiseIfNeeded(win, false);
+                else if (record.surface === 'prompt' && this._promptVisible)
+                    this._raiseIfNeeded(win, true);
+            }
+        } finally {
+            this._restacking = false;
         }
     }
 
@@ -383,7 +441,10 @@ export default class TosAmbientExtension extends Extension {
             const tabList = global.display.get_tab_list(Meta.TabList.NORMAL, null);
             target = tabList.find(win => !this._windows.has(win)) ?? null;
         }
-        if (target)
+        // Activating the already-focused window would re-trigger
+        // focus notifications for no change; skip it so focus
+        // handling cannot feed back into itself.
+        if (target && target !== global.display.focus_window)
             target.activate(global.get_current_time());
     }
 
@@ -417,8 +478,9 @@ export default class TosAmbientExtension extends Extension {
         const focused = global.display.focus_window;
         if (focused && !this._windows.has(focused))
             this._setLastFocused(focused);
-        win.raise();
-        win.activate(global.get_current_time());
+        this._raiseIfNeeded(win, true);
+        if (focused !== win)
+            win.activate(global.get_current_time());
     }
 
     _dismissPrompt() {

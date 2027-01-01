@@ -11,6 +11,11 @@ PartOf=graphical-session.target tos.target
 # Skip cleanly (instead of restart-looping) when started without a
 # graphical Wayland session, e.g. `systemctl --user start tos.target`
 # from a bare TTY or SSH login — the Brain and UI server still start.
+# This condition is why the face must be WantedBy the graphical
+# session, not only tos.target: tos.target is WantedBy
+# default.target and starts before WAYLAND_DISPLAY is imported into
+# the user manager at login, so a face pulled in only by tos.target
+# is skipped silently and never appears (found on device).
 ConditionEnvironment=WAYLAND_DISPLAY
 
 [Service]
@@ -25,4 +30,8 @@ Restart=on-failure
 RestartSec=2
 
 [Install]
-WantedBy=tos.target
+# graphical-session.target is the login path: it activates after
+# the session environment (WAYLAND_DISPLAY) exists. tos.target is
+# kept so `systemctl --user enable tos.target` + manual start/stop
+# of the whole stack still includes the face.
+WantedBy=graphical-session.target tos.target

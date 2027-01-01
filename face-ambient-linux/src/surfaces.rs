@@ -7,6 +7,11 @@
 
 use std::path::PathBuf;
 
+/// The face's application ID — one process, one ID, all three
+/// surfaces. Hosts that cannot see layer-shell namespaces (GNOME /
+/// Mutter) tell the surfaces apart by this ID plus `window_title`.
+pub const APP_ID: &str = "net.kellydev.tos.face.ambient";
+
 /// The three surfaces of the Phase 1 slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
@@ -35,6 +40,16 @@ impl Surface {
             Self::Chips => "tos-chips",
             Self::Prompt => "tos-prompt",
         }
+    }
+
+    /// Host-visible window title. On layer-shell compositors the
+    /// namespace carries identity and the title is never seen; on
+    /// hosts without layer-shell (GNOME) the title is the only
+    /// per-surface identity a window manager or Shell extension
+    /// can match on, so it is part of the contract: stable,
+    /// distinct per surface, equal to the namespace.
+    pub fn window_title(self) -> &'static str {
+        self.namespace()
     }
 
     pub fn all() -> [Surface; 3] {
@@ -556,6 +571,21 @@ mod tests {
             argv,
             ["waypipe", "--no-gpu", "ssh", "tos@192.168.100.2", "eog"]
         );
+    }
+
+    #[test]
+    fn window_titles_are_distinct_and_match_namespaces() {
+        // The GNOME restacker matches on (APP_ID, window_title);
+        // titles must stay distinct and stable.
+        let mut titles: Vec<&str> =
+            Surface::all().iter().map(|s| s.window_title()).collect();
+        titles.sort();
+        titles.dedup();
+        assert_eq!(titles.len(), 3);
+        for s in Surface::all() {
+            assert_eq!(s.window_title(), s.namespace());
+        }
+        assert_eq!(APP_ID, "net.kellydev.tos.face.ambient");
     }
 
     #[test]

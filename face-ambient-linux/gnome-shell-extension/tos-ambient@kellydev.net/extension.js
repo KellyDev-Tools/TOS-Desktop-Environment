@@ -90,16 +90,16 @@ export default class TosAmbientExtension extends Extension {
 
     disable() {
         for (const [obj, id] of this._signals)
-            obj.disconnect(id);
+            this._disconnect(obj, id);
         this._signals = [];
         for (const [win, ids] of this._candidates) {
             for (const id of ids)
-                win.disconnect(id);
+                this._disconnect(win, id);
         }
         this._candidates.clear();
         for (const [win, record] of this._windows) {
             for (const [obj, id] of record.signals)
-                obj.disconnect(id);
+                this._disconnect(obj, id);
             // Restore the stacking state the window had before
             // adoption, both ways: placement unmakes above for the
             // background and makes it for chips/prompt, so a window
@@ -119,6 +119,19 @@ export default class TosAmbientExtension extends Extension {
 
     _connect(obj, signal, handler) {
         this._signals.push([obj, obj.connect(signal, handler)]);
+    }
+
+    // Disconnecting a signal on an object Shell has already
+    // disposed throws (on-device 2027-01-01: the prompt actor is
+    // gone by the time 'unmanaged' fires, so the disconnect loop
+    // in _forget threw and aborted the focus return below it).
+    // A disposed object's handlers are already gone; there is
+    // nothing to clean up, so swallow and continue.
+    _disconnect(obj, id) {
+        try {
+            obj.disconnect(id);
+        } catch (_ignored) {
+        }
     }
 
     _surfaceOf(win) {
@@ -165,12 +178,8 @@ export default class TosAmbientExtension extends Extension {
             ids.push(win.connect('notify::wm-class', () => this._trackSafeAdopt(win)));
             ids.push(win.connect('unmanaged', () => this._forgetCandidate(win)));
         } catch (e) {
-            for (const id of ids) {
-                try {
-                    win.disconnect(id);
-                } catch (_ignored) {
-                }
-            }
+            for (const id of ids)
+                this._disconnect(win, id);
             throw e;
         }
         this._candidates.set(win, ids);
@@ -190,7 +199,7 @@ export default class TosAmbientExtension extends Extension {
             return;
         this._candidates.delete(win);
         for (const id of ids)
-            win.disconnect(id);
+            this._disconnect(win, id);
     }
 
     // Adoption is transactional: the record enters _windows before
@@ -241,12 +250,8 @@ export default class TosAmbientExtension extends Extension {
                 this._syncPromptVisibility(win);
             }
         } catch (e) {
-            for (const [obj, id] of record.signals) {
-                try {
-                    obj.disconnect(id);
-                } catch (_ignored) {
-                }
-            }
+            for (const [obj, id] of record.signals)
+                this._disconnect(obj, id);
             record.signals = [];
             this._windows.delete(win);
             if (!this._candidates.has(win)) {
@@ -291,7 +296,7 @@ export default class TosAmbientExtension extends Extension {
             return;
         this._windows.delete(win);
         for (const [obj, id] of record.signals)
-            obj.disconnect(id);
+            this._disconnect(obj, id);
         if (record.surface === 'prompt' && this._promptVisible) {
             // Prompt destroyed while visible: treat as dismissal.
             // Return focus to the saved window (validated, with
@@ -421,7 +426,7 @@ export default class TosAmbientExtension extends Extension {
         if (this._lastFocused === win)
             return;
         if (this._lastFocused && this._lastFocusedSignal)
-            this._lastFocused.disconnect(this._lastFocusedSignal);
+            this._disconnect(this._lastFocused, this._lastFocusedSignal);
         this._lastFocused = win;
         this._lastFocusedSignal = win
             ? win.connect('unmanaged', () => this._setLastFocused(null))
